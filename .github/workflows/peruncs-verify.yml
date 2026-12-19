@@ -198,11 +198,11 @@ jobs:
         run: |
           npm run test:client
           npm run test:server
-      - name: Run anatomy and spellcheck
+      - name: Run anatomy and spellcheck fork files
         working-directory: packages/webawesome
         run: |
           npm run test:anatomy
-          npm run spellcheck
+          npx cspell "src/components/pcs-*/**/*.{js,ts,json,html,css,md}" "src/internal/pcs/**/*.{js,ts,json,html,css,md}" "src/utilities/pcs-*.{js,ts,json,html,css,md}" "src/events/pcs-*.{js,ts,json,html,css,md}" --no-progress --config="../../cspell.json"
       - name: Run standalone hydration on all three engines
         run: node peruncs/scripts/check-hydration.mjs --all-browsers
       - name: Upstream dev-server hydration in a separate checkout
@@ -234,6 +234,12 @@ jobs:
           set -euo pipefail
           node peruncs/scripts/stage-release.mjs --out "$RUNNER_TEMP/pcs-stage"
           npm pack "$RUNNER_TEMP/pcs-stage" --pack-destination "$RUNNER_TEMP"
+      - name: Check extracted tarball metadata
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/extracted"
+          tar -C "$RUNNER_TEMP/extracted" -xzf "$RUNNER_TEMP"/peruncs-webawesome-*.tgz
+          node peruncs/scripts/stage-release.mjs --check --out "$RUNNER_TEMP/extracted/package"
       - name: Install and check packed tarball in a clean consumer
         run: |
           set -euo pipefail

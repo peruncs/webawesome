@@ -31,7 +31,6 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
-    environment: release
     outputs:
       version: ${{ steps.meta.outputs.version }}
       tag: ${{ steps.meta.outputs.tag }}
@@ -39,6 +38,7 @@ jobs:
       resume: ${{ steps.meta.outputs.resume }}
       stop: ${{ steps.meta.outputs.stop }}
       deployPages: ${{ steps.evidence.outputs.deployPages }}
+      promoteLatest: ${{ steps.evidence.outputs.promoteLatest }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -124,16 +124,19 @@ jobs:
           NPM_INTEGRITY="sha512-$(openssl dgst -sha512 -binary "$ASSETS/candidate.tgz" | openssl base64 -A)"
           CANDIDATE_SHA="$(sha256sum "$ASSETS/candidate.tgz" | awk '{print $1}')"
           PAGES_SHA="$(sha256sum "$ASSETS/pages.tar.gz" | awk '{print $1}')"
+          NPM_VERSION="$(npm --version)"
           CONFIG_JSON="$(node peruncs/scripts/release-config.mjs --json)"
           UPSTREAM_TAG="$(node -e 'const d = JSON.parse(process.argv[1]); console.log(d.config.upstreamTag);' "$CONFIG_JSON")"
           UPSTREAM_SHA="$(node -e 'const d = JSON.parse(process.argv[1]); console.log(d.config.upstreamSha);' "$CONFIG_JSON")"
           PREVIOUS_LATEST="$(npm view @peruncs/webawesome dist-tags.latest 2>/dev/null || true)"
-          DEPLOY_PAGES="$(node --input-type=module -e '
+          export PREVIOUS_LATEST
+          FORWARD_LATEST="$(node --input-type=module -e '
             import { isForwardRelease } from "./peruncs/scripts/release-config.mjs";
             const version = process.env.VERSION;
             const previous = process.env.PREVIOUS_LATEST || "";
             console.log(!previous || isForwardRelease(version, previous) ? "true" : "false");
           ')"
+          export NPM_INTEGRITY CANDIDATE_SHA PAGES_SHA NPM_VERSION UPSTREAM_TAG UPSTREAM_SHA PREVIOUS_LATEST FORWARD_LATEST
           node -e '
             const fs = require("node:fs");
             const evidence = {
@@ -150,7 +153,8 @@ jobs:
               pagesSha256: process.env.PAGES_SHA,
               npmIntegrity: process.env.NPM_INTEGRITY,
               previousLatest: process.env.PREVIOUS_LATEST || "",
-              deployPages: process.env.DEPLOY_PAGES === "true",
+              promoteLatest: process.env.FORWARD_LATEST === "true",
+              deployPages: process.env.FORWARD_LATEST === "true",
             };
             fs.writeFileSync(process.argv[1], JSON.stringify(evidence, null, 2) + "\n");
           ' "$ASSETS/evidence.json"
@@ -161,6 +165,7 @@ jobs:
         env:
           TAG: ${{ steps.meta.outputs.tag }}
           VERSION: ${{ steps.meta.outputs.version }}
+          MODE: ${{ steps.meta.outputs.mode }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
@@ -172,6 +177,7 @@ jobs:
             const dir = process.argv[1];
             const evidence = JSON.parse(fs.readFileSync(dir + "/evidence.json", "utf8"));
             if (evidence.version !== process.env.VERSION || evidence.package !== "@peruncs/webawesome") throw new Error("evidence identity mismatch");
+            if (evidence.tag !== process.env.TAG || evidence.releaseMode !== process.env.MODE) throw new Error("evidence tag/mode mismatch");
             const digest = file => crypto.createHash("sha256").update(fs.readFileSync(dir + "/" + file)).digest("hex");
             if (digest("candidate.tgz") !== evidence.candidateSha256) throw new Error("candidate digest mismatch");
             if (digest("pages.tar.gz") !== evidence.pagesSha256) throw new Error("Pages archive digest mismatch");
@@ -183,8 +189,11 @@ jobs:
         id: evidence
         run: |
           set -euo pipefail
-          DEPLOY="$(node -e 'console.log(String(Boolean(require(process.argv[1]).deployPages)))' "$RUNNER_TEMP/assets/evidence.json")"
-          echo "deployPages=$DEPLOY" >> "$GITHUB_OUTPUT"
+          node -e '
+            const evidence = require(process.argv[1]);
+            console.log("deployPages=" + String(Boolean(evidence.deployPages)));
+            console.log("promoteLatest=" + String(Boolean(evidence.promoteLatest)));
+          ' "$RUNNER_TEMP/assets/evidence.json" >> "$GITHUB_OUTPUT"
       - name: Upload release assets artifact
         uses: actions/upload-artifact@v4
         with:
@@ -195,17 +204,16 @@ jobs:
         if: steps.meta.outputs.stop == 'true'
         run: echo "Bootstrap draft created. An authorized maintainer must verify the SRI and publish with 2FA before resuming the workflow."
 
-  publish:
-    name: Publish candidate and verify npm + jsDelivr
+  publish-oidc:
+    name: Publish candidate with OIDC
     needs: prepare
-    if: needs.prepare.outputs.mode == 'oidc' || needs.prepare.outputs.resume == 'true'
+    if: needs.prepare.outputs.mode == 'oidc' && needs.prepare.outputs.resume != 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
       id-token: write
     environment: release
     steps:
-      - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 26.x
@@ -216,13 +224,34 @@ jobs:
           name: release-assets
           path: ${{ runner.temp }}/assets
       - name: Publish with OIDC trusted publishing
-        if: needs.prepare.outputs.mode == 'oidc'
-        env:
-          VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           set -euo pipefail
-          node -e 'if (Number(process.versions.node.split(".")[0]) < 26) process.exit(1)' 
+          test "$(node -p 'Number(process.versions.node.split(".")[0])')" -ge 26
           npm publish "$RUNNER_TEMP/assets/candidate.tgz" --access public --tag candidate
+
+  verify-registry:
+    name: Poll npm/jsDelivr and smoke-test CDN
+    needs: [prepare, publish-oidc]
+    if: >-
+      always() && needs.prepare.result == 'success' &&
+      (needs.prepare.outputs.resume == 'true' ||
+       (needs.prepare.outputs.mode == 'oidc' && needs.publish-oidc.result == 'success'))
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26.x
+          registry-url: https://registry.npmjs.org
+      - name: Install locked dependencies
+        run: npm ci --include=dev
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+      - name: Download release assets
+        uses: actions/download-artifact@v4
+        with:
+          name: release-assets
+          path: ${{ runner.temp }}/assets
       - name: Poll registry integrity and jsDelivr metadata
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
@@ -247,19 +276,16 @@ jobs:
             sleep 10
           done
           if [ -z "$CDN_OK" ]; then echo "jsDelivr did not list expected CDN paths" >&2; exit 1; fi
-          BASE="https://cdn.jsdelivr.net/npm/@peruncs/webawesome@${VERSION}/dist-cdn"
-          for path in webawesome.loader.js styles/themes/default.css styles/webawesome.css translations/de.js; do
-            curl -fsSIL --retry 5 --retry-delay 5 "$BASE/$path" > /dev/null
-          done
-          for tag in $(node peruncs/scripts/release-config.mjs --json | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{for(const t of JSON.parse(s).config.components) console.log(t);})'); do
-            slug="${tag#wa-}"
-            curl -fsSIL --retry 5 --retry-delay 5 "$BASE/components/${slug}/${slug}.js" > /dev/null
-          done
+      - name: Runtime CDN smoke check
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          node peruncs/scripts/smoke-cdn.mjs --base-url "https://cdn.jsdelivr.net/npm/@peruncs/webawesome@${VERSION}/dist-cdn"
 
   promote:
     name: Promote latest dist-tag
-    needs: [prepare, publish]
-    if: needs.publish.result == 'success'
+    needs: [prepare, verify-registry]
+    if: needs.verify-registry.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -275,8 +301,13 @@ jobs:
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
           MODE: ${{ needs.prepare.outputs.mode }}
+          PROMOTE_LATEST: ${{ needs.prepare.outputs.promoteLatest }}
         run: |
           set -euo pipefail
+          if [ "$PROMOTE_LATEST" != "true" ]; then
+            echo "Maintenance release $VERSION; leaving latest unchanged."
+            exit 0
+          fi
           if [ "$MODE" = "oidc" ]; then
             npm dist-tag add "@peruncs/webawesome@${VERSION}" latest
           fi

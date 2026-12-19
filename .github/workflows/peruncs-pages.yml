@@ -55,10 +55,12 @@ jobs:
           fi
           TAG="pcs-v${VERSION}"
           git fetch --tags --force origin
-          if [ "$(git rev-parse "$TAG^{commit}")" != "$(git rev-parse HEAD)" ]; then
-            echo "Tag $TAG is not on the checked commit" >&2
+          TAG_COMMIT="$(git rev-parse "$TAG^{commit}")"
+          if ! git merge-base --is-ancestor "$TAG_COMMIT" HEAD; then
+            echo "Tag $TAG is not on main history" >&2
             exit 1
           fi
+          export TAG_COMMIT
           gh release download "$TAG" --dir "$ASSETS" --pattern evidence.json --pattern pages.tar.gz
           node -e '
             const fs = require("node:fs"), crypto = require("node:crypto");
@@ -68,6 +70,7 @@ jobs:
             const digest = file => crypto.createHash("sha256").update(fs.readFileSync(dir + "/" + file)).digest("hex");
             if (digest("pages.tar.gz") !== evidence.pagesSha256) throw new Error("Pages archive digest mismatch");
             if (!/^[0-9a-f]{40}$/.test(String(evidence.commit || ""))) throw new Error("evidence commit is invalid");
+            if (evidence.commit !== process.env.TAG_COMMIT) throw new Error("evidence commit does not match the release tag commit");
           ' "$ASSETS"
           gh release download "$TAG" --dir "$ASSETS" --pattern candidate.tgz
           node -e '

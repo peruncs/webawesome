@@ -3,12 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import {
-  PACKAGE_NAME,
-  PAGES_BASE_URL,
-  canonicalComponentUrl,
-  defaultRepoRoot,
-} from './release-config.mjs';
+import { PACKAGE_NAME, PAGES_BASE_URL, canonicalComponentUrl, defaultRepoRoot } from './release-config.mjs';
 import { rewriteMetadata, rewriteText } from './stage-release.mjs';
 
 const VERSION = '3.16.0-pcs.1';
@@ -122,7 +117,10 @@ test('rewriteMetadata rewrites package identity and PCS docs links without touch
     const rewrittenWebTypes = JSON.parse(firstBytes.webTypes);
     assert.equal(rewrittenWebTypes.name, PACKAGE_NAME);
     assert.equal(rewrittenWebTypes.version, VERSION);
-    assert.equal(rewrittenWebTypes.contributions.html.elements[0]['doc-url'], 'https://webawesome.com/docs/components/input');
+    assert.equal(
+      rewrittenWebTypes.contributions.html.elements[0]['doc-url'],
+      'https://webawesome.com/docs/components/input',
+    );
     assert.equal(rewrittenWebTypes.contributions.html.elements[1]['doc-url'], pcsUrl);
     const rewrittenVscode = JSON.parse(firstBytes.vscode);
     assert.equal(rewrittenVscode.tags[0].url, 'https://webawesome.com/docs/components/input');
@@ -140,12 +138,26 @@ test('repo release config exists and has a stable root', () => {
 
 test('check-diff allows fork trees and utility tests but rejects upstream paths', async () => {
   const { classifyChangedPath, checkChangedPaths } = await import('./check-diff.mjs');
-  const config = { components: ['wa-pcs-combobox'], allowedUpstreamChanges: ['packages/webawesome/src/events/events.ts'] };
+  const config = {
+    components: ['wa-pcs-combobox'],
+    allowedUpstreamChanges: ['packages/webawesome/src/events/events.ts'],
+  };
   assert.equal(classifyChangedPath('packages/webawesome/src/utilities/pcs-upload.test.ts', config).allowed, true);
-  assert.equal(classifyChangedPath('packages/webawesome/src/components/pcs-combobox/pcs-combobox.ts', config).allowed, true);
+  assert.equal(
+    classifyChangedPath('packages/webawesome/src/components/pcs-combobox/pcs-combobox.ts', config).allowed,
+    true,
+  );
   assert.equal(classifyChangedPath('packages/webawesome/src/components/input/input.ts', config).allowed, false);
   assert.deepEqual(
     checkChangedPaths([{ status: 'M', path: 'packages/webawesome/src/components/input/input.ts' }], config).length,
     1,
   );
+});
+
+test('markdown hygiene rejects upstream PCS docs links and backslash-escaped Markdown', async () => {
+  const { markdownHygieneErrors } = await import('./stage-release.mjs');
+  assert.deepEqual(markdownHygieneErrors('Core: https://webawesome.com/docs/components/input', 'doc'), []);
+  assert.equal(markdownHygieneErrors('PCS: https://webawesome.com/docs/components/pcs-combobox', 'doc').length, 1);
+  assert.equal(markdownHygieneErrors('Escaped \\[link\\](target.md)', 'doc').length, 1);
+  assert.deepEqual(markdownHygieneErrors('Code: `\\[x\\]`', 'doc'), []);
 });

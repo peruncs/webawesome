@@ -1,16 +1,16 @@
 // Builds the additions-only PerunCS Pages site from peruncs/docs plus staged CEM metadata.
+import { marked } from 'marked';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
-import { marked } from 'marked';
 import {
-  PACKAGE_NAME,
-  PAGES_BASE_URL,
   compareStrings,
   componentSlug,
   defaultRepoRoot,
   loadReleaseConfig,
+  PACKAGE_NAME,
+  PAGES_BASE_URL,
   pagesRoutes,
   validateReleaseConfig,
 } from './release-config.mjs';
@@ -74,18 +74,27 @@ function renderCemReference(decl, tag) {
       : '<p>No documented attributes.</p>',
   );
 
-  const members = (decl.members ?? []).filter(m => (m.kind === 'field' || m.kind === 'property') && m.privacy !== 'private' && !m.name.startsWith('_'));
+  const members = (decl.members ?? []).filter(
+    m => (m.kind === 'field' || m.kind === 'property') && m.privacy !== 'private' && !m.name.startsWith('_'),
+  );
   parts.push('<h2 id="manifest-properties">Properties</h2>');
   parts.push(
     members.length
       ? table(
           ['Name', 'Type', 'Default', 'Description'],
-          members.map(m => [inlineCode(m.name), cellText(typeText(m.type)), inlineCode(m.default ?? ''), cellText(m.description ?? '')]),
+          members.map(m => [
+            inlineCode(m.name),
+            cellText(typeText(m.type)),
+            inlineCode(m.default ?? ''),
+            cellText(m.description ?? ''),
+          ]),
         )
       : '<p>No documented properties.</p>',
   );
 
-  const methods = (decl.members ?? []).filter(m => m.kind === 'method' && m.privacy !== 'private' && !m.name.startsWith('_'));
+  const methods = (decl.members ?? []).filter(
+    m => m.kind === 'method' && m.privacy !== 'private' && !m.name.startsWith('_'),
+  );
   parts.push('<h2 id="manifest-methods">Methods</h2>');
   parts.push(
     methods.length
@@ -109,7 +118,10 @@ function renderCemReference(decl, tag) {
   parts.push('<h2 id="manifest-events">Events</h2>');
   parts.push(events.length ? table(['Event', 'Detail', 'Description'], events) : '<p>No documented events.</p>');
 
-  const slots = (decl.slots ?? []).map(slot => [inlineCode(slot.name || '(default)'), cellText(slot.description ?? '')]);
+  const slots = (decl.slots ?? []).map(slot => [
+    inlineCode(slot.name || '(default)'),
+    cellText(slot.description ?? ''),
+  ]);
   parts.push('<h2 id="manifest-slots">Slots</h2>');
   parts.push(slots.length ? table(['Slot', 'Description'], slots) : '<p>No documented slots.</p>');
 
@@ -192,7 +204,8 @@ ${body}
       localeSelect?.addEventListener('change', () => {
         const lang = localeSelect.value;
         document.documentElement.lang = lang || 'en';
-        document.querySelectorAll('#pcs-live-demo wa-pcs-*').forEach(el => {
+        document.querySelectorAll('#pcs-live-demo *').forEach(el => {
+          if (!el.localName.startsWith('wa-pcs-')) return;
           if (lang) el.setAttribute('lang', lang);
           else el.removeAttribute('lang');
           if (lang === 'ar') el.setAttribute('dir', 'rtl');
@@ -224,9 +237,7 @@ ${body}
 function liveDemoMarkup(markdown) {
   const match = markdown.match(/```html\r?\n([\s\S]*?)```/);
   if (!match) return '';
-  const markup = match[1]
-    .replace(/<link\b[^>]*>/gi, '')
-    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '');
+  const markup = match[1].replace(/<link\b[^>]*>/gi, '').replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '');
   const trimmed = markup.trim();
   return /<wa-pcs-[a-z0-9-]+/i.test(trimmed) ? trimmed : '';
 }
@@ -276,13 +287,16 @@ export function buildPages(options = {}) {
   const componentDocsDir = path.join(docsDir, 'components');
   const configuredSlugs = new Set(routes.filter(r => r.kind === 'component').map(r => r.slug));
   if (existsSync(componentDocsDir)) {
-    for (const file of readdirSync(componentDocsDir).filter(name => name.endsWith('.md')).sort(compareStrings)) {
+    for (const file of readdirSync(componentDocsDir)
+      .filter(name => name.endsWith('.md'))
+      .sort(compareStrings)) {
       const slug = file.replace(/\.md$/, '');
       if (!configuredSlugs.has(slug)) errors.push(`Documentation file for unconfigured component: components/${file}`);
     }
   }
   for (const route of routes) {
-    if (!existsSync(path.join(docsDir, route.docFile))) errors.push(`Missing documentation for route ${route.url}: peruncs/docs/${route.docFile}`);
+    if (!existsSync(path.join(docsDir, route.docFile)))
+      errors.push(`Missing documentation for route ${route.url}: peruncs/docs/${route.docFile}`);
   }
 
   const cem = JSON.parse(readFileSync(path.join(stagedDir, 'custom-elements.json'), 'utf8'));
@@ -302,7 +316,9 @@ export function buildPages(options = {}) {
     const decl = declByTag.get(route.tag);
     if (!decl) errors.push(`CEM is missing declaration for ${route.tag}`);
     else if (decl.documentation !== route.url) {
-      errors.push(`CEM documentation URL for ${route.tag} is ${JSON.stringify(decl.documentation)}, expected ${route.url}`);
+      errors.push(
+        `CEM documentation URL for ${route.tag} is ${JSON.stringify(decl.documentation)}, expected ${route.url}`,
+      );
     }
   }
 
@@ -312,8 +328,14 @@ export function buildPages(options = {}) {
     if (!existsSync(docPath)) continue;
     let markdown = readFileSync(docPath, 'utf8');
     markdown = markdown
-      .replace(/https:\/\/ka-f\.webawesome\.com\/webawesome@[^/\s)"']+\/?/g, `https://cdn.jsdelivr.net/npm/${PACKAGE_NAME}@${version}/dist-cdn/`)
-      .replace(/https:\/\/cdn\.jsdelivr\.net\/npm\/@awesome\.me\/webawesome@[^/\s)"']+\/dist-cdn\//g, `https://cdn.jsdelivr.net/npm/${PACKAGE_NAME}@${version}/dist-cdn/`);
+      .replace(
+        /https:\/\/ka-f\.webawesome\.com\/webawesome@[^/\s)"']+\/?/g,
+        `https://cdn.jsdelivr.net/npm/${PACKAGE_NAME}@${version}/dist-cdn/`,
+      )
+      .replace(
+        /https:\/\/cdn\.jsdelivr\.net\/npm\/@awesome\.me\/webawesome@[^/\s)"']+\/dist-cdn\//g,
+        `https://cdn.jsdelivr.net/npm/${PACKAGE_NAME}@${version}/dist-cdn/`,
+      );
     docsTexts.set(route.file, markdown);
     checkExampleLinks(markdown, { label: `peruncs/docs/${route.docFile}`, version, cdnDir, errors });
   }
@@ -322,11 +344,16 @@ export function buildPages(options = {}) {
 
   rmSync(outDir, { recursive: true, force: true });
   mkdirSync(outDir, { recursive: true });
-  const pageHrefs = new Map(routes.map(route => [route.file, route.route === '/' ? './' : `../../${route.route.replace(/^\//, '')}`]));
+  const pageHrefs = new Map(
+    routes.map(route => [route.file, route.route === '/' ? './' : `../../${route.route.replace(/^\//, '')}`]),
+  );
 
   const navLinks = routes
     .filter(route => route.kind === 'component')
-    .map(route => `<li><a href="${escapeHtml(`../../${route.route.replace(/^\//, '')}`)}"><code>${escapeHtml(route.tag)}</code></a></li>`)
+    .map(
+      route =>
+        `<li><a href="${escapeHtml(`../../${route.route.replace(/^\//, '')}`)}"><code>${escapeHtml(route.tag)}</code></a></li>`,
+    )
     .join('');
 
   for (const route of routes) {
@@ -394,13 +421,17 @@ if (isRunAsMain()) {
   try {
     const args = parseArgs(process.argv.slice(2));
     if (args.help) {
-      console.log('Usage: node peruncs/scripts/build-pages.mjs [--staged DIR] [--out DIR] [--allow-empty-components] [--json]');
+      console.log(
+        'Usage: node peruncs/scripts/build-pages.mjs [--staged DIR] [--out DIR] [--allow-empty-components] [--json]',
+      );
       process.exit(0);
     }
     const result = buildPages(args);
     if (args.json) console.log(JSON.stringify(result, null, 2));
     else if (result.ok) {
-      console.log(`Pages built (${PACKAGE_NAME}@${result.version}): ${result.routes.length} route(s) -> ${result.outDir}`);
+      console.log(
+        `Pages built (${PACKAGE_NAME}@${result.version}): ${result.routes.length} route(s) -> ${result.outDir}`,
+      );
       for (const route of result.routes) console.log(`  ${route.url} (.${route.route === '/' ? '/' : route.route})`);
     } else {
       console.error(`Pages build failed with ${result.errors.length} error(s):`);
