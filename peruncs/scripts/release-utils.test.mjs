@@ -137,3 +137,15 @@ test('repo release config exists and has a stable root', () => {
   const text = readFileSync(path.join(root, 'peruncs/release.json'), 'utf8');
   assert.ok(JSON.parse(text).components.length > 0);
 });
+
+test('check-diff allows fork trees and utility tests but rejects upstream paths', async () => {
+  const { classifyChangedPath, checkChangedPaths } = await import('./check-diff.mjs');
+  const config = { components: ['wa-pcs-combobox'], allowedUpstreamChanges: ['packages/webawesome/src/events/events.ts'] };
+  assert.equal(classifyChangedPath('packages/webawesome/src/utilities/pcs-upload.test.ts', config).allowed, true);
+  assert.equal(classifyChangedPath('packages/webawesome/src/components/pcs-combobox/pcs-combobox.ts', config).allowed, true);
+  assert.equal(classifyChangedPath('packages/webawesome/src/components/input/input.ts', config).allowed, false);
+  assert.deepEqual(
+    checkChangedPaths([{ status: 'M', path: 'packages/webawesome/src/components/input/input.ts' }], config).length,
+    1,
+  );
+});

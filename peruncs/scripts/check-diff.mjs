@@ -15,8 +15,8 @@ import {
 
 const COMPONENT_PATH_RE = /^packages\/webawesome\/src\/components\/pcs-[a-z0-9]+(-[a-z0-9]+)*\/.+/;
 const INTERNAL_PATH_RE = /^packages\/webawesome\/src\/internal\/pcs\/.+/;
-const EVENT_PATH_RE = /^packages\/webawesome\/src\/events\/pcs-[a-z0-9-]+\.ts$/;
-const UTILITY_PATH_RE = /^packages\/webawesome\/src\/utilities\/pcs-[a-z0-9-]+\.ts$/;
+const EVENT_PATH_RE = /^packages\/webawesome\/src\/events\/pcs-[a-z0-9-]+(?:\.test)?\.ts$/;
+const UTILITY_PATH_RE = /^packages\/webawesome\/src\/utilities\/pcs-[a-z0-9-]+(?:\.test)?\.ts$/;
 const PERUNCS_PATH_RE = /^peruncs\/.+/;
 
 /** Returns `{ allowed, reason }` for one repo-relative changed path. */
@@ -191,17 +191,32 @@ export function checkCollisions(repoRoot, config) {
     }
   }
 
-  // Event name collisions across all event source files.
+  // Event name collisions across all event source files. Legacy upstream duplicates that are unchanged are ignored.
   const eventsDir = path.join(packageDir, 'src/events');
   const eventNames = new Map();
+  const changedSinceUpstream = new Set();
+  try {
+    const changed = execFileSync('git', ['diff', '--name-only', `${config.upstreamSha}..HEAD`], {
+      cwd: repoRoot,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    for (const line of changed.split('\n')) if (line.trim()) changedSinceUpstream.add(line.trim());
+  } catch {
+    // If git history is unavailable in a fixture, treat every file as changed.
+    changedSinceUpstream.add('*');
+  }
+  const isChanged = rel => changedSinceUpstream.has('*') || changedSinceUpstream.has(rel);
   for (const file of listSourceFiles(eventsDir, (_full, name) => name.endsWith('.ts') && name !== 'events.ts')) {
     const rel = path.relative(repoRoot, file).split(path.sep).join('/');
     const source = readIfExists(file);
     for (const match of source.matchAll(/super\(\s*['"]([a-z0-9-]+)['"]/g)) {
       const eventName = match[1];
       const seen = eventNames.get(eventName);
-      if (seen) errors.push(`event collision: "${eventName}" is declared in ${seen} and ${rel}`);
-      else eventNames.set(eventName, rel);
+      if (seen && (isChanged(rel) || isChanged(seen))) {
+        errors.push(`event collision: "${eventName}" is declared in ${seen} and ${rel}`);
+      }
+      if (!seen) eventNames.set(eventName, rel);
     }
     if (path.basename(file).startsWith('pcs-') && path.basename(file) !== 'pcs-events.ts') {
       if (!/super\(\s*['"]wa-pcs-/.test(source)) {
@@ -216,7 +231,7 @@ export function checkCollisions(repoRoot, config) {
   const sourceFiles = listSourceFiles(srcDir, full => full.endsWith('.ts') && !full.endsWith('.test.ts'));
 
   for (const file of sourceFiles) {
-    const rel = path.relative(packageDir, file).split(path.sep).join('/');
+    const rel = path.relative(srcDir, file).split(path.sep).join('/');
     if (
       generated.has(rel) ||
       rel.startsWith('react/') ||
