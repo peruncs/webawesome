@@ -1,0 +1,116 @@
+name: PerunCS Pages
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: Exact published version to deploy
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Exact published version to deploy
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: peruncs-pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Verify release and deploy Pages
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26.x
+          registry-url: https://registry.npmjs.org
+      - uses: actions/configure-pages@v5
+      - name: Verify version, tag commit, registry and archive
+        env:
+          VERSION: ${{ inputs.version }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          ASSETS="$RUNNER_TEMP/release-assets"
+          mkdir -p "$ASSETS"
+          CONFIG_JSON="$(node peruncs/scripts/release-config.mjs --json)"
+          CONFIG_VERSION="$(node -e 'const d = JSON.parse(process.argv[1]); if (!d.ok) process.exit(1); console.log(d.version);' "$CONFIG_JSON")"
+          if [ "$CONFIG_VERSION" != "$VERSION" ]; then
+            echo "Version $VERSION does not match release config $CONFIG_VERSION" >&2
+            exit 1
+          fi
+          TAG="pcs-v${VERSION}"
+          git fetch --tags --force origin
+          if [ "$(git rev-parse "$TAG^{commit}")" != "$(git rev-parse HEAD)" ]; then
+            echo "Tag $TAG is not on the checked commit" >&2
+            exit 1
+          fi
+          gh release download "$TAG" --dir "$ASSETS" --pattern evidence.json --pattern pages.tar.gz
+          node -e '
+            const fs = require("node:fs"), crypto = require("node:crypto");
+            const dir = process.argv[1];
+            const evidence = JSON.parse(fs.readFileSync(dir + "/evidence.json", "utf8"));
+            if (evidence.version !== process.env.VERSION || evidence.package !== "@peruncs/webawesome") throw new Error("evidence identity mismatch");
+            const digest = file => crypto.createHash("sha256").update(fs.readFileSync(dir + "/" + file)).digest("hex");
+            if (digest("pages.tar.gz") !== evidence.pagesSha256) throw new Error("Pages archive digest mismatch");
+            if (!/^[0-9a-f]{40}$/.test(String(evidence.commit || ""))) throw new Error("evidence commit is invalid");
+          ' "$ASSETS"
+          gh release download "$TAG" --dir "$ASSETS" --pattern candidate.tgz
+          node -e '
+            const fs = require("node:fs"), crypto = require("node:crypto");
+            const dir = process.argv[1];
+            const evidence = JSON.parse(fs.readFileSync(dir + "/evidence.json", "utf8"));
+            const integrity = "sha512-" + crypto.createHash("sha512").update(fs.readFileSync(dir + "/candidate.tgz")).digest("base64");
+            if (integrity !== evidence.npmIntegrity) throw new Error("candidate npmIntegrity mismatch");
+          ' "$ASSETS"
+          INFO="$(npm view "@peruncs/webawesome@${VERSION}" version dist.integrity --json)"
+          node -e '
+            const info = JSON.parse(process.argv[1]);
+            const fs = require("node:fs");
+            const evidence = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+            if (info.version !== process.env.VERSION || info["dist.integrity"] !== evidence.npmIntegrity) throw new Error("registry integrity mismatch");
+          ' "$INFO" "$ASSETS/evidence.json"
+          LATEST="$(npm view @peruncs/webawesome dist-tags.latest)"
+          if [ "$LATEST" != "$VERSION" ]; then
+            echo "npm latest is $LATEST, expected $VERSION" >&2
+            exit 1
+          fi
+          BASE="https://cdn.jsdelivr.net/npm/@peruncs/webawesome@${VERSION}/dist-cdn"
+          for path in webawesome.loader.js styles/webawesome.css; do
+            curl -fsSIL --retry 5 --retry-delay 5 "$BASE/$path" > /dev/null
+          done
+          mkdir -p "$RUNNER_TEMP/site"
+          tar -C "$RUNNER_TEMP/site" -xzf "$ASSETS/pages.tar.gz"
+          node -e '
+            const fs = require("node:fs"), path = require("node:path");
+            const site = process.argv[1];
+            const config = JSON.parse(fs.readFileSync("peruncs/release.json", "utf8"));
+            const required = ["index.html", ...config.components.map(tag => "components/" + tag.replace(/^wa-/, "") + "/index.html")];
+            for (const file of required) {
+              const full = path.join(site, file);
+              if (!fs.existsSync(full) || fs.statSync(full).size === 0) throw new Error("Missing Pages route " + file);
+            }
+            const home = fs.readFileSync(path.join(site, "index.html"), "utf8");
+            if (home.includes("dist-cdn/dist-cdn") || /ka-f\.webawesome\.com/.test(home)) throw new Error("Pages root contains stale URLs");
+          ' "$RUNNER_TEMP/site"
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: ${{ runner.temp }}/site
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

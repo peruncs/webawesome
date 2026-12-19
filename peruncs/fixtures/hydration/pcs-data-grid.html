@@ -1,0 +1,30 @@
+<section data-grid-root>
+  <h2 id="orders-label">Orders</h2>
+  <form class="data-grid-toolbar" aria-controls="orders"></form>
+  <wa-pcs-data-grid id="orders" size="m" density="compact" zebra>
+    <div class="data-grid-batch-actions"></div>
+    <div class="data-grid-sort-select"></div>
+    <table class="data-grid" data-grid aria-labelledby="orders-label">
+      <thead>
+        <tr>
+          <th><wa-checkbox class="select-all-checkbox" aria-label="Select all"></wa-checkbox></th>
+          <th data-col="name">Name</th>
+          <th data-col="status" class="sortable"><button type="button" class="sort-button">Status</button></th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr data-id="1">
+          <td><wa-checkbox class="row-select-checkbox" value="1" aria-label="Select row 1"></wa-checkbox></td>
+          <td>Alpha</td>
+          <td>Open</td>
+        </tr>
+        <tr data-id="2">
+          <td><wa-checkbox class="row-select-checkbox" value="2" aria-label="Select row 2"></wa-checkbox></td>
+          <td>Beta</td>
+          <td>Closed</td>
+        </tr>
+      </tbody>
+    </table>
+  </wa-pcs-data-grid>
+  <nav aria-controls="orders" aria-label="Orders pages"></nav>
+</section>

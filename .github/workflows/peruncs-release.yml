@@ -1,0 +1,320 @@
+name: PerunCS release
+
+on:
+  push:
+    tags:
+      - 'pcs-v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Exact release version to resume from saved draft assets
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: peruncs-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Full verification
+    uses: ./.github/workflows/peruncs-verify.yml
+    with:
+      full: true
+
+  prepare:
+    name: Stage, pack and record candidate
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    environment: release
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      mode: ${{ steps.meta.outputs.mode }}
+      resume: ${{ steps.meta.outputs.resume }}
+      stop: ${{ steps.meta.outputs.stop }}
+      deployPages: ${{ steps.evidence.outputs.deployPages }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26.x
+          registry-url: https://registry.npmjs.org
+      - name: Install locked dependencies
+        run: npm ci --include=dev
+      - name: Resolve release identity and mode
+        id: meta
+        env:
+          RESUME_VERSION: ${{ inputs.version }}
+          TAG_REF: ${{ github.ref_name }}
+          EVENT_NAME: ${{ github.event_name }}
+          PCS_NPM_MODE: ${{ vars.PCS_NPM_MODE || 'bootstrap' }}
+        run: |
+          set -euo pipefail
+          MODE="${PCS_NPM_MODE:-bootstrap}"
+          case "$MODE" in bootstrap|oidc) ;; *) echo "Invalid PCS_NPM_MODE=$MODE" >&2; exit 1 ;; esac
+          CONFIG_JSON="$(node peruncs/scripts/release-config.mjs --json)"
+          VERSION="$(node -e 'const d = JSON.parse(process.argv[1]); if (!d.ok) { console.error(d.errors.join("\n")); process.exit(1); } console.log(d.version);' "$CONFIG_JSON")"
+          TAG="$(node -e 'const d = JSON.parse(process.argv[1]); console.log(d.tag);' "$CONFIG_JSON")"
+          if [ -z "$(node -e 'const d = JSON.parse(process.argv[1]); console.log((d.config.components || []).length);' "$CONFIG_JSON")" ] || [ "$(node -e 'const d = JSON.parse(process.argv[1]); console.log((d.config.components || []).length);' "$CONFIG_JSON")" = "0" ]; then
+            echo "Release requires at least one configured component" >&2
+            exit 1
+          fi
+          RESUME="false"
+          STOP="false"
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            if [ "$RESUME_VERSION" != "$VERSION" ]; then
+              echo "Requested version $RESUME_VERSION does not match release config $VERSION" >&2
+              exit 1
+            fi
+            RESUME="true"
+          else
+            if [ "$TAG_REF" != "$TAG" ]; then
+              echo "Tag $TAG_REF does not match release config tag $TAG" >&2
+              exit 1
+            fi
+            if [ "$(git rev-parse "$TAG_REF^{commit}")" != "$(git rev-parse HEAD)" ]; then
+              echo "Tag $TAG_REF is not on the checked commit" >&2
+              exit 1
+            fi
+            if npm view "@peruncs/webawesome@${VERSION}" version >/dev/null 2>&1; then
+              echo "Version @peruncs/webawesome@${VERSION} already exists on npm" >&2
+              exit 1
+            fi
+            if [ "$MODE" = "bootstrap" ]; then STOP="true"; fi
+          fi
+          {
+            echo "version=$VERSION"
+            echo "tag=$TAG"
+            echo "mode=$MODE"
+            echo "resume=$RESUME"
+            echo "stop=$STOP"
+          } >> "$GITHUB_OUTPUT"
+      - name: Build, verify, stage and check Pages
+        if: steps.meta.outputs.resume != 'true'
+        run: |
+          set -euo pipefail
+          npm run build
+          git diff --exit-code HEAD -- package-lock.json
+          node peruncs/scripts/verify-build.mjs
+          node peruncs/scripts/stage-release.mjs --out "$RUNNER_TEMP/stage"
+          node peruncs/scripts/build-pages.mjs --staged "$RUNNER_TEMP/stage" --out "$RUNNER_TEMP/pages-site"
+          node peruncs/scripts/stage-release.mjs --check --out "$RUNNER_TEMP/stage" --pages-dir "$RUNNER_TEMP/pages-site"
+      - name: Pack candidate, Pages archive and evidence
+        if: steps.meta.outputs.resume != 'true'
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          MODE: ${{ steps.meta.outputs.mode }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          ASSETS="$RUNNER_TEMP/assets"
+          mkdir -p "$ASSETS"
+          TGZ="$(npm pack "$RUNNER_TEMP/stage" --pack-destination "$ASSETS" | tail -n1)"
+          mv "$ASSETS/$TGZ" "$ASSETS/candidate.tgz"
+          tar -C "$RUNNER_TEMP/pages-site" -czf "$ASSETS/pages.tar.gz" .
+          NPM_INTEGRITY="sha512-$(openssl dgst -sha512 -binary "$ASSETS/candidate.tgz" | openssl base64 -A)"
+          CANDIDATE_SHA="$(sha256sum "$ASSETS/candidate.tgz" | awk '{print $1}')"
+          PAGES_SHA="$(sha256sum "$ASSETS/pages.tar.gz" | awk '{print $1}')"
+          CONFIG_JSON="$(node peruncs/scripts/release-config.mjs --json)"
+          UPSTREAM_TAG="$(node -e 'const d = JSON.parse(process.argv[1]); console.log(d.config.upstreamTag);' "$CONFIG_JSON")"
+          UPSTREAM_SHA="$(node -e 'const d = JSON.parse(process.argv[1]); console.log(d.config.upstreamSha);' "$CONFIG_JSON")"
+          PREVIOUS_LATEST="$(npm view @peruncs/webawesome dist-tags.latest 2>/dev/null || true)"
+          DEPLOY_PAGES="$(node --input-type=module -e '
+            import { isForwardRelease } from "./peruncs/scripts/release-config.mjs";
+            const version = process.env.VERSION;
+            const previous = process.env.PREVIOUS_LATEST || "";
+            console.log(!previous || isForwardRelease(version, previous) ? "true" : "false");
+          ')"
+          node -e '
+            const fs = require("node:fs");
+            const evidence = {
+              package: "@peruncs/webawesome",
+              version: process.env.VERSION,
+              tag: process.env.TAG,
+              commit: process.env.GITHUB_SHA,
+              upstreamTag: process.env.UPSTREAM_TAG,
+              upstreamSha: process.env.UPSTREAM_SHA,
+              runId: process.env.GITHUB_RUN_ID,
+              releaseMode: process.env.MODE,
+              toolchain: { node: process.version, npm: process.env.NPM_VERSION || "" },
+              candidateSha256: process.env.CANDIDATE_SHA,
+              pagesSha256: process.env.PAGES_SHA,
+              npmIntegrity: process.env.NPM_INTEGRITY,
+              previousLatest: process.env.PREVIOUS_LATEST || "",
+              deployPages: process.env.DEPLOY_PAGES === "true",
+            };
+            fs.writeFileSync(process.argv[1], JSON.stringify(evidence, null, 2) + "\n");
+          ' "$ASSETS/evidence.json"
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --draft --title "@peruncs/webawesome $VERSION" --notes "Release candidate for @peruncs/webawesome $VERSION."
+          gh release upload "$TAG" "$ASSETS/candidate.tgz" "$ASSETS/pages.tar.gz" "$ASSETS/evidence.json" --clobber
+      - name: Download and verify saved draft assets on resume
+        if: steps.meta.outputs.resume == 'true'
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          ASSETS="$RUNNER_TEMP/assets"
+          mkdir -p "$ASSETS"
+          gh release download "$TAG" --dir "$ASSETS" --pattern candidate.tgz --pattern pages.tar.gz --pattern evidence.json
+          node -e '
+            const fs = require("node:fs"), crypto = require("node:crypto");
+            const dir = process.argv[1];
+            const evidence = JSON.parse(fs.readFileSync(dir + "/evidence.json", "utf8"));
+            if (evidence.version !== process.env.VERSION || evidence.package !== "@peruncs/webawesome") throw new Error("evidence identity mismatch");
+            const digest = file => crypto.createHash("sha256").update(fs.readFileSync(dir + "/" + file)).digest("hex");
+            if (digest("candidate.tgz") !== evidence.candidateSha256) throw new Error("candidate digest mismatch");
+            if (digest("pages.tar.gz") !== evidence.pagesSha256) throw new Error("Pages archive digest mismatch");
+            const integrity = "sha512-" + crypto.createHash("sha512").update(fs.readFileSync(dir + "/candidate.tgz")).digest("base64");
+            if (integrity !== evidence.npmIntegrity) throw new Error("npmIntegrity mismatch");
+          ' "$ASSETS"
+        id: resume-check
+      - name: Record Pages deployment decision
+        id: evidence
+        run: |
+          set -euo pipefail
+          DEPLOY="$(node -e 'console.log(String(Boolean(require(process.argv[1]).deployPages)))' "$RUNNER_TEMP/assets/evidence.json")"
+          echo "deployPages=$DEPLOY" >> "$GITHUB_OUTPUT"
+      - name: Upload release assets artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-assets
+          path: ${{ runner.temp }}/assets
+          if-no-files-found: error
+      - name: Stop after draft in bootstrap mode
+        if: steps.meta.outputs.stop == 'true'
+        run: echo "Bootstrap draft created. An authorized maintainer must verify the SRI and publish with 2FA before resuming the workflow."
+
+  publish:
+    name: Publish candidate and verify npm + jsDelivr
+    needs: prepare
+    if: needs.prepare.outputs.mode == 'oidc' || needs.prepare.outputs.resume == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    environment: release
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26.x
+          registry-url: https://registry.npmjs.org
+      - name: Download release assets
+        uses: actions/download-artifact@v4
+        with:
+          name: release-assets
+          path: ${{ runner.temp }}/assets
+      - name: Publish with OIDC trusted publishing
+        if: needs.prepare.outputs.mode == 'oidc'
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          node -e 'if (Number(process.versions.node.split(".")[0]) < 26) process.exit(1)' 
+          npm publish "$RUNNER_TEMP/assets/candidate.tgz" --access public --tag candidate
+      - name: Poll registry integrity and jsDelivr metadata
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          EXPECTED="$(node -e 'console.log(require(process.argv[1]).npmIntegrity)' "$RUNNER_TEMP/assets/evidence.json")"
+          MATCH=""
+          for _ in $(seq 1 30); do
+            INFO="$(npm view "@peruncs/webawesome@${VERSION}" version dist.integrity --json 2>/dev/null || true)"
+            if [ -n "$INFO" ] && node -e 'const i = JSON.parse(process.argv[1]); process.exit(i.version === process.env.VERSION && i["dist.integrity"] === process.argv[2] ? 0 : 1)' "$INFO" "$EXPECTED"; then
+              MATCH="yes"; break
+            fi
+            sleep 10
+          done
+          if [ -z "$MATCH" ]; then echo "Registry did not show expected version and integrity" >&2; exit 1; fi
+          CDN_OK=""
+          for _ in $(seq 1 30); do
+            TREE="$(curl -fsSL "https://data.jsdelivr.com/v1/packages/npm/@peruncs/webawesome@${VERSION}?structure=tree" 2>/dev/null || true)"
+            if [ -n "$TREE" ] && echo "$TREE" | grep -q '"webawesome.loader.js"' && echo "$TREE" | grep -q '"pcs-combobox.js"'; then
+              CDN_OK="yes"; break
+            fi
+            sleep 10
+          done
+          if [ -z "$CDN_OK" ]; then echo "jsDelivr did not list expected CDN paths" >&2; exit 1; fi
+          BASE="https://cdn.jsdelivr.net/npm/@peruncs/webawesome@${VERSION}/dist-cdn"
+          for path in webawesome.loader.js styles/themes/default.css styles/webawesome.css translations/de.js; do
+            curl -fsSIL --retry 5 --retry-delay 5 "$BASE/$path" > /dev/null
+          done
+          for tag in $(node peruncs/scripts/release-config.mjs --json | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{for(const t of JSON.parse(s).config.components) console.log(t);})'); do
+            slug="${tag#wa-}"
+            curl -fsSIL --retry 5 --retry-delay 5 "$BASE/components/${slug}/${slug}.js" > /dev/null
+          done
+
+  promote:
+    name: Promote latest dist-tag
+    needs: [prepare, publish]
+    if: needs.publish.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    environment: release
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26.x
+          registry-url: https://registry.npmjs.org
+      - name: Advance or verify latest
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          MODE: ${{ needs.prepare.outputs.mode }}
+        run: |
+          set -euo pipefail
+          if [ "$MODE" = "oidc" ]; then
+            npm dist-tag add "@peruncs/webawesome@${VERSION}" latest
+          fi
+          LATEST="$(npm view @peruncs/webawesome dist-tags.latest)"
+          if [ "$LATEST" != "$VERSION" ]; then
+            echo "latest is $LATEST, expected $VERSION" >&2
+            exit 1
+          fi
+          echo "latest is $VERSION"
+
+  release:
+    name: Publish GitHub Release
+    needs: [prepare, promote]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-assets
+          path: ${{ runner.temp }}/assets
+      - name: Publish draft release with evidence
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release edit "$TAG" --draft=false --title "@peruncs/webawesome $VERSION" \
+            --notes "Release @peruncs/webawesome $VERSION. Compare: https://github.com/peruncs/webawesome/compare/$(node -e 'console.log(require(process.argv[1]).upstreamTag)' "$RUNNER_TEMP/assets/evidence.json")...$TAG. See evidence.json for digests and npmIntegrity."
+          gh release upload "$TAG" "$RUNNER_TEMP/assets/evidence.json" --clobber
+
+  pages:
+    name: Deploy Pages site
+    needs: [prepare, release]
+    if: needs.prepare.outputs.deployPages == 'true'
+    uses: ./.github/workflows/peruncs-pages.yml
+    with:
+      version: ${{ needs.prepare.outputs.version }}
+    secrets: inherit

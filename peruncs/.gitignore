@@ -1,0 +1,4 @@
+# Local staging and generated Pages output.
+.peruncs-stage/
+pages-site/
+*.tgz
