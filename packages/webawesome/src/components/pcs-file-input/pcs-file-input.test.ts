@@ -107,6 +107,51 @@ describe('<wa-pcs-file-input>', () => {
         expect(el.shadowRoot!.querySelector<HTMLInputElement>('input[type="file"]')!.value).to.equal('');
       });
 
+      it('uses the internal capacity and getCapacity properties without attributes and evaluates live capacity', async () => {
+        const el = await fixture<WaPcsFileInput>(html`<wa-pcs-file-input multiple max-files="0"></wa-pcs-file-input>`);
+        await el.updateComplete;
+        expect(el.hasAttribute('capacity')).to.equal(false);
+        expect(el.hasAttribute('get-capacity')).to.equal(false);
+
+        let remaining = 1;
+        let calls = 0;
+        el.getCapacity = () => {
+          calls++;
+          return remaining;
+        };
+        const good = makeFile('one.txt');
+        const extra = makeFile('extra.txt');
+        const rejectedPromise = oneEvent(el, 'wa-pcs-file-reject');
+        dropFiles(el, [good, extra]);
+        const rejected = await rejectedPromise;
+        expect(el.files).to.deep.equal([good]);
+        expect(rejected.detail.rejected).to.have.lengthOf(1);
+        expect(rejected.detail.rejected[0].file).to.equal(extra);
+        expect(rejected.detail.rejected[0].reason).to.equal('count');
+        expect(calls).to.equal(1);
+
+        remaining = 0;
+        const fullRejectedPromise = oneEvent(el, 'wa-pcs-file-reject');
+        selectNative(el, [makeFile('full.txt')]);
+        const fullRejected = await fullRejectedPromise;
+        expect(fullRejected.detail.rejected[0].reason).to.equal('count');
+        expect(el.files).to.deep.equal([good]);
+        expect(calls).to.equal(2);
+
+        const explicitZero = await fixture<WaPcsFileInput>(
+          html`<wa-pcs-file-input multiple capacity="2" get-capacity="ignored"></wa-pcs-file-input>`,
+        );
+        explicitZero.capacity = 0;
+        await explicitZero.updateComplete;
+        const zeroRejectedPromise = oneEvent(explicitZero, 'wa-pcs-file-reject');
+        selectNative(explicitZero, [makeFile('zero.txt')]);
+        const zeroRejected = await zeroRejectedPromise;
+        expect(zeroRejected.detail.rejected[0].reason).to.equal('count');
+        expect(explicitZero.files).to.have.lengthOf(0);
+        expect(explicitZero.capacity).to.equal(0);
+        expect(explicitZero.getCapacity).to.equal(undefined);
+      });
+
       it('replaces the selection on each accepted pick', async () => {
         const el = await fixture<WaPcsFileInput>(html`<wa-pcs-file-input></wa-pcs-file-input>`);
         const first = makeFile('first.txt');

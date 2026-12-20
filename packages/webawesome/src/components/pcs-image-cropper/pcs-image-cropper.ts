@@ -3,6 +3,7 @@
 import { html, isServer, type PropertyValues } from 'lit';
 import { customElement, property, query, state } from 'lit/decorators.js';
 import { ifDefined } from 'lit/directives/if-defined.js';
+import { keyed } from 'lit/directives/keyed.js';
 import { WaPcsCropApplyEvent } from '../../events/pcs-crop-apply.js';
 import { WaPcsCropCancelEvent } from '../../events/pcs-crop-cancel.js';
 import { pcsLabelsConverter, samePcsLabels, sanitizePcsLabels, type PcsLabels } from '../../internal/pcs/labels.js';
@@ -385,10 +386,10 @@ export default class WaPcsImageCropper extends WebAwesomeElement {
     this.requestUpdate();
   }
 
-  private handleImageLoad = () => {
+  private handleImageLoad = (event: Event) => {
     const image = this.imageEl;
 
-    if (!image) {
+    if (!image || event.target !== image || !this._objectUrl || image.getAttribute('src') !== this._objectUrl) {
       return;
     }
 
@@ -416,7 +417,13 @@ export default class WaPcsImageCropper extends WebAwesomeElement {
     void this.loadAdapter();
   };
 
-  private handleImageError = () => {
+  private handleImageError = (event: Event) => {
+    const image = this.imageEl;
+
+    if (!image || event.target !== image || !this._objectUrl || image.getAttribute('src') !== this._objectUrl) {
+      return;
+    }
+
     this._ready = false;
     this._imageError = true;
     this.requestUpdate();
@@ -650,14 +657,17 @@ export default class WaPcsImageCropper extends WebAwesomeElement {
         ${this.file
           ? html`
               <div class="frame">
-                <img
-                  class="image"
-                  src=${ifDefined(this._objectUrl)}
-                  alt=${this.file.name}
-                  draggable="false"
-                  @load=${this.handleImageLoad}
-                  @error=${this.handleImageError}
-                />
+                ${keyed(
+                  this._objectUrl ?? this.file,
+                  html`<img
+                    class="image"
+                    src=${ifDefined(this._objectUrl)}
+                    alt=${this.file.name}
+                    draggable="false"
+                    @load=${this.handleImageLoad}
+                    @error=${this.handleImageError}
+                  />`,
+                )}
                 ${this._ready
                   ? html`
                       <div

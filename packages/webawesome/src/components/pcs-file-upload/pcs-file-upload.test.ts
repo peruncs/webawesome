@@ -5,7 +5,7 @@ import { expect, oneEvent, waitUntil } from '@open-wc/testing';
 import { html } from 'lit';
 import sinon from 'sinon';
 import { clientFixture, fixtures } from '../../internal/test/fixture.js';
-import type { PcsUploadResult } from '../../utilities/pcs-upload.js';
+import { PcsUploadError, type PcsUploadResult } from '../../utilities/pcs-upload.js';
 import type WaPcsFileInput from '../pcs-file-input/pcs-file-input.js';
 import type WaPcsFileUpload from './pcs-file-upload.js';
 
@@ -24,8 +24,14 @@ function deferred<T>() {
 
 class FakeXHR {
   static instances: FakeXHR[] = [];
-  upload: { onprogress: ((event: { loaded: number; total: number; lengthComputable: boolean }) => void) | null } = {
+  upload: {
+    onprogress: ((event: { loaded: number; total: number; lengthComputable: boolean }) => void) | null;
+    onload: (() => void) | null;
+    onerror: (() => void) | null;
+  } = {
     onprogress: null,
+    onload: null,
+    onerror: null,
   };
   method = '';
   url = '';
@@ -72,6 +78,10 @@ class FakeXHR {
 
   progress(loaded: number, total: number) {
     this.upload.onprogress?.({ loaded, total, lengthComputable: true });
+  }
+
+  finishUpload() {
+    this.upload.onload?.();
   }
 
   respond(status: number, body?: unknown, contentType = 'application/json') {
@@ -304,9 +314,11 @@ describe('<wa-pcs-file-upload>', () => {
       const failed = await errorPromise;
       await el.updateComplete;
 
+      expect(failed.detail.error).to.be.instanceOf(PcsUploadError);
+      expect((failed.detail.error as PcsUploadError).code).to.equal('preparation');
       expect(failed.detail.error.message).to.include('no parts');
       expect(el.items[0].status).to.equal('failed');
-      expect(el.shadowRoot!.querySelector('[part~="error"]')!.textContent).to.include('no parts');
+      expect(el.shadowRoot!.querySelector('[part~="error"]')!.textContent).to.include('could not be prepared');
       expect(el.shadowRoot!.querySelector('[part~="item"]')!.getAttribute('aria-describedby')).to.equal(
         el.shadowRoot!.querySelector('[part~="error"]')!.id,
       );
@@ -443,7 +455,7 @@ describe('<wa-pcs-file-upload>', () => {
       el.start();
       await waitUntil(() => signal !== undefined);
 
-      el.remove(id);
+      el.removeItem(id);
       expect(signal!.aborted).to.equal(true);
       expect(el.items).to.have.lengthOf(0);
 
@@ -518,7 +530,7 @@ describe('<wa-pcs-file-upload>', () => {
       expect(el.items[0].total).to.equal(6);
       expect(el.shadowRoot!.querySelector('[part~="progress"]')!.getAttribute('aria-valuenow')).to.equal('0');
 
-      ctxProgress!(3);
+      ctxProgress!(3, 6);
       await el.updateComplete;
       expect(aggregate().getAttribute('aria-valuenow')).to.equal('50');
       expect(el.shadowRoot!.querySelector('[part~="progress"]')!.getAttribute('aria-valuenow')).to.equal('50');
@@ -656,8 +668,13 @@ describe('<wa-pcs-file-upload>', () => {
       await waitUntil(() => FakeXHR.instances.length === 1);
       FakeXHR.instances[0].respond(500, { error: 'server exploded' });
       let failed = await failurePromise;
-      expect(failed.detail.error.message).to.equal('server exploded');
-      expect((failed.detail.error as Error & { status?: number }).status).to.equal(500);
+      expect(failed.detail.error).to.be.instanceOf(PcsUploadError);
+      expect((failed.detail.error as PcsUploadError).code).to.equal('http');
+      expect((failed.detail.error as PcsUploadError).status).to.equal(500);
+      expect(failed.detail.error.message).not.to.include('server exploded');
+      await el.updateComplete;
+      expect(el.shadowRoot!.querySelector('[part~="error"]')!.textContent).not.to.include('server exploded');
+      expect(el.shadowRoot!.querySelector('[part~="error"]')!.textContent).to.include('status 500');
 
       failurePromise = oneEvent(el, 'wa-pcs-upload-error');
       el.add([makeFile('b.txt')]);
@@ -665,14 +682,15 @@ describe('<wa-pcs-file-upload>', () => {
       await waitUntil(() => FakeXHR.instances.length === 2);
       FakeXHR.instances[1].fail();
       failed = await failurePromise;
-      expect(failed.detail.error.message).to.equal('Network error');
+      expect((failed.detail.error as PcsUploadError).code).to.equal('network');
 
       const noAction = await clientFixture<WaPcsFileUpload>(html`<wa-pcs-file-upload></wa-pcs-file-upload>`);
       const missingPromise = oneEvent(noAction, 'wa-pcs-upload-error');
       noAction.add([makeFile('c.txt')]);
       noAction.start();
       const missing = await missingPromise;
-      expect(missing.detail.error.message).to.include('Missing upload action');
+      expect(missing.detail.error).to.be.instanceOf(PcsUploadError);
+      expect((missing.detail.error as PcsUploadError).code).to.equal('configuration');
     });
 
     it('aborts the XHR when the item is canceled', async () => {
@@ -778,5 +796,851 @@ describe('<wa-pcs-file-upload>', () => {
       await waitUntil(() => first.items[0].status === 'completed' && second.items[0].status === 'completed');
       expect(started.sort()).to.deep.equal(['first:one.txt', 'second:two.txt']);
     });
+  });
+});
+
+describe('upload contract, scheduling and interaction', () => {
+  let originalXhr: typeof XMLHttpRequest;
+
+  beforeEach(() => {
+    FakeXHR.instances = [];
+    originalXhr = window.XMLHttpRequest;
+    window.XMLHttpRequest = FakeXHR as unknown as typeof XMLHttpRequest;
+  });
+
+  afterEach(() => {
+    window.XMLHttpRequest = originalXhr;
+    sinon.restore();
+  });
+
+  const tick = () => new Promise(resolve => setTimeout(resolve, 0));
+
+  function countEvents(el: Element, names: string[]) {
+    const counts: Record<string, number> = Object.fromEntries(names.map(name => [name, 0]));
+    const details: Record<string, Event[]> = Object.fromEntries(names.map(name => [name, []]));
+    for (const name of names) {
+      el.addEventListener(name, event => {
+        counts[name] += 1;
+        details[name].push(event);
+      });
+    }
+    return { counts, details };
+  }
+
+  it('accepts only integer 2xx custom transport results and classifies failures once', async () => {
+    for (const status of [200, 204, 299]) {
+      const el = await clientFixture<WaPcsFileUpload>(html`<wa-pcs-file-upload></wa-pcs-file-upload>`);
+      const events = countEvents(el, ['wa-pcs-upload-complete', 'wa-pcs-upload-error']);
+      el.transport = async () => (status === 204 ? { status } : { status, body: { ok: true } });
+      el.add([makeFile('ok.txt')]);
+      el.start();
+      await waitUntil(() => el.items[0].status === 'completed');
+      await tick();
+      expect(events.counts['wa-pcs-upload-complete']).to.equal(1);
+      expect(events.counts['wa-pcs-upload-error']).to.equal(0);
+      expect(el.items[0].result).to.deep.equal(status === 204 ? { status } : { status, body: { ok: true } });
+    }
+
+    for (const status of [199, 300, 403, 500]) {
+      const el = await clientFixture<WaPcsFileUpload>(html`<wa-pcs-file-upload></wa-pcs-file-upload>`);
+      const events = countEvents(el, ['wa-pcs-upload-complete', 'wa-pcs-upload-error']);
+      el.transport = async () => ({ status });
+      el.add([makeFile('no.txt')]);
+      el.start();
+      await waitUntil(() => el.items[0].status === 'failed');
+      await tick();
+      expect(events.counts['wa-pcs-upload-complete']).to.equal(0);
+      expect(events.counts['wa-pcs-upload-error']).to.equal(1);
+      const error = events.details['wa-pcs-upload-error'][0] as CustomEvent;
+      expect(error.detail.error).to.be.instanceOf(PcsUploadError);
+      expect((error.detail.error as PcsUploadError).code).to.equal('http');
+      expect((error.detail.error as PcsUploadError).status).to.equal(status);
+    }
+
+    for (const status of [0, Number.NaN, 200.5]) {
+      const el = await clientFixture<WaPcsFileUpload>(html`<wa-pcs-file-upload></wa-pcs-file-upload>`);
+      const events = countEvents(el, ['wa-pcs-upload-complete', 'wa-pcs-upload-error']);
+      el.transport = async () => ({ status });
+      el.add([makeFile('no.txt')]);
+      el.start();
+      await waitUntil(() => el.items[0].status === 'failed');
+      await tick();
+      expect(events.counts['wa-pcs-upload-complete']).to.equal(0);
+      expect(events.counts['wa-pcs-upload-error']).to.equal(1);
+      expect((events.details['wa-pcs-upload-error'][0] as CustomEvent).detail.error.code).to.equal('invalid-result');
+    }
+
+    {
+      const el = await clientFixture<WaPcsFileUpload>(html`<wa-pcs-file-upload></wa-pcs-file-upload>`);
+      const events = countEvents(el, ['wa-pcs-upload-complete', 'wa-pcs-upload-error']);
+      el.transport = async () => undefined as unknown as PcsUploadResult;
+      el.add([makeFile('no.txt')]);
+      el.start();
+      await waitUntil(() => el.items[0].status === 'failed');
+      await tick();
+      expect(events.counts['wa-pcs-upload-error']).to.equal(1);
+      expect((events.details['wa-pcs-upload-error'][0] as CustomEvent).detail.error.code).to.equal('invalid-result');
+    }
+  });
+
+  it('ignores a late 200 after an abort and emits only one cancel', async () => {
+    const el = await clientFixture<WaPcsFileUpload>(html`<wa-pcs-file-upload></wa-pcs-file-upload>`);
+    const pending = deferred<PcsUploadResult>();
+    let signal!: AbortSignal;
+    el.transport = (_file, _parts, ctx) => {
+      signal = ctx.signal;
+      return pending.promise;
+    };
+    const events = countEvents(el, ['wa-pcs-upload-complete', 'wa-pcs-upload-error', 'wa-pcs-upload-cancel']);
+    const [id] = el.add([makeFile('a.txt'), makeFile('b.txt')]);
+    el.start(id);
+    await waitUntil(() => signal !== undefined);
+    el.cancel(id);
+    pending.resolve({ status: 200 });
+    await tick();
+    expect(signal.aborted).to.equal(true);
+    expect(events.counts['wa-pcs-upload-complete']).to.equal(0);
+    expect(events.counts['wa-pcs-upload-error']).to.equal(0);
+    expect(events.counts['wa-pcs-upload-cancel']).to.equal(1);
+    expect(el.items[0].status).to.equal('canceled');
+  });
+
+  it('preserves custom hook errors and maps preparation, configuration and HTTP errors to localized notes', async () => {
+    const custom = await clientFixture<WaPcsFileUpload>(html`<wa-pcs-file-upload></wa-pcs-file-upload>`);
+    const thrown = new Error('custom hook exploded');
+    custom.prepare = async () => {
+      throw thrown;
+    };
+    const errorPromise = oneEvent(custom, 'wa-pcs-upload-error');
+    custom.add([makeFile('a.txt')]);
+    custom.start();
+    const failed = await errorPromise;
+    expect(failed.detail.error).to.equal(thrown);
+    await custom.updateComplete;
+    expect(custom.shadowRoot!.querySelector('[part~="error"]')!.textContent).to.include('custom hook exploded');
+
+    const malformed = await clientFixture<WaPcsFileUpload>(html`<wa-pcs-file-upload></wa-pcs-file-upload>`);
+    malformed.prepare = async () => [null as never];
+    const malformedPromise = oneEvent(malformed, 'wa-pcs-upload-error');
+    malformed.add([makeFile('b.txt')]);
+    malformed.start();
+    const malformedError = await malformedPromise;
+    expect(malformedError.detail.error.code).to.equal('preparation');
+    await malformed.updateComplete;
+    expect(malformed.shadowRoot!.querySelector('[part~="error"]')!.textContent).to.include('could not be prepared');
+
+    const noAction = await clientFixture<WaPcsFileUpload>(html`<wa-pcs-file-upload></wa-pcs-file-upload>`);
+    const noActionPromise = oneEvent(noAction, 'wa-pcs-upload-error');
+    noAction.add([makeFile('c.txt')]);
+    noAction.start();
+    const noActionError = await noActionPromise;
+    expect(noActionError.detail.error.code).to.equal('configuration');
+    await noAction.updateComplete;
+    expect(noAction.shadowRoot!.querySelector('[part~="error"]')!.textContent).to.include('not configured correctly');
+
+    const httpEl = await clientFixture<WaPcsFileUpload>(
+      html`<wa-pcs-file-upload action="/upload" lang="bg-BG"></wa-pcs-file-upload>`,
+    );
+    const httpPromise = oneEvent(httpEl, 'wa-pcs-upload-error');
+    httpEl.add([makeFile('d.txt')]);
+    httpEl.start();
+    await waitUntil(() => FakeXHR.instances.length === 1);
+    FakeXHR.instances[0].respond(403, { error: 'secret raw text' });
+    const httpError = await httpPromise;
+    expect(httpError.detail.error.code).to.equal('http');
+    expect(httpError.detail.error.status).to.equal(403);
+    await httpEl.updateComplete;
+    const note = httpEl.shadowRoot!.querySelector('[part~="error"]')!.textContent!;
+    expect(note).to.include('Сървърът отказа качването (статус 403).');
+    expect(note).not.to.include('secret raw text');
+  });
+
+  it('renames queue removal to removeItem/clearQueue and keeps native remove() for detaching', async () => {
+    const el = await clientFixture<WaPcsFileUpload>(
+      html`<wa-pcs-file-upload multiple action="/upload"></wa-pcs-file-upload>`,
+    );
+    expect(Object.prototype.hasOwnProperty.call(el, 'remove')).to.equal(false);
+    expect(Object.prototype.hasOwnProperty.call(Object.getPrototypeOf(el), 'remove')).to.equal(false);
+    const transport = sinon.spy(async () => ({ status: 200 }));
+    el.transport = transport;
+    const [first, second] = el.add([makeFile('a.txt'), makeFile('b.txt')]);
+    expect(el.isConnected).to.equal(true);
+
+    el.removeItem('unknown-id');
+    expect(el.items).to.have.lengthOf(2);
+
+    el.removeItem(first);
+    expect(el.items.map(item => item.id)).to.deep.equal([second]);
+    expect(el.isConnected).to.equal(true);
+    expect(el.items[0].status).to.equal('queued');
+
+    el.start();
+    await waitUntil(() => el.items[0].status === 'completed');
+    el.clearQueue();
+    expect(el.items).to.have.lengthOf(0);
+    expect(el.isConnected).to.equal(true);
+    expect(transport.calledOnce).to.equal(true);
+
+    const activeEl = await clientFixture<WaPcsFileUpload>(
+      html`<wa-pcs-file-upload action="/upload"></wa-pcs-file-upload>`,
+    );
+    const pending = deferred<PcsUploadResult>();
+    let signal!: AbortSignal;
+    const events = countEvents(activeEl, ['wa-pcs-upload-complete', 'wa-pcs-upload-error']);
+    activeEl.transport = (_file, _parts, ctx) => {
+      signal = ctx.signal;
+      return pending.promise;
+    };
+    activeEl.add([makeFile('detach.txt')]);
+    activeEl.start();
+    await waitUntil(() => signal !== undefined);
+    activeEl.remove();
+    expect(activeEl.isConnected).to.equal(false);
+    expect(signal.aborted).to.equal(true);
+    pending.resolve({ status: 200 });
+    await tick();
+    expect(events.counts['wa-pcs-upload-complete']).to.equal(0);
+    expect(events.counts['wa-pcs-upload-error']).to.equal(0);
+    expect(FakeXHR.instances).to.have.lengthOf(0);
+  });
+
+  it('runs one request slot at a time across preparation and transfer and keeps row order', async () => {
+    const el = await clientFixture<WaPcsFileUpload>(
+      html`<wa-pcs-file-upload multiple concurrency="2"></wa-pcs-file-upload>`,
+    );
+    const prepareGate = deferred<readonly { name: string; blob: Blob; filename: string }[]>();
+    const transportGates = new Map<string, ReturnType<typeof deferred<PcsUploadResult>>>();
+    const prepared: string[] = [];
+    const transferred: string[] = [];
+    el.prepare = async file => {
+      prepared.push(file.name);
+      if (file.name === 'a.txt') return prepareGate.promise;
+      return [{ name: 'original', blob: file, filename: file.name }];
+    };
+    el.transport = (file, _parts, ctx) => {
+      transferred.push(file.name);
+      const gate = deferred<PcsUploadResult>();
+      transportGates.set(file.name, gate);
+      ctx.signal.addEventListener('abort', () => gate.reject(new DOMException('aborted', 'AbortError')));
+      return gate.promise;
+    };
+    const ids = el.add([makeFile('a.txt'), makeFile('b.txt'), makeFile('c.txt'), makeFile('d.txt'), makeFile('e.txt')]);
+    el.start();
+    await waitUntil(() => transferred.includes('b.txt'));
+    expect(prepared).to.deep.equal(['a.txt', 'b.txt']);
+    expect(transferred).to.deep.equal(['b.txt']);
+
+    transportGates.get('b.txt')!.resolve({ status: 200 });
+    await waitUntil(() => prepared.includes('c.txt'));
+    await tick();
+    expect(prepared).to.deep.equal(['a.txt', 'b.txt', 'c.txt']);
+    expect(transferred).to.deep.equal(['b.txt', 'c.txt']);
+    expect(el.items.map(item => item.id)).to.deep.equal(ids);
+    expect(el.items.map(item => item.file.name)).to.deep.equal(['a.txt', 'b.txt', 'c.txt', 'd.txt', 'e.txt']);
+
+    prepareGate.resolve([{ name: 'original', blob: makeFile('a.txt'), filename: 'a.txt' }]);
+    await waitUntil(() => transferred.includes('a.txt'));
+    expect(transferred).to.deep.equal(['b.txt', 'c.txt', 'a.txt']);
+  });
+
+  it('frees a slot as soon as a rejected preparation settles even while another item prepares', async () => {
+    const el = await clientFixture<WaPcsFileUpload>(
+      html`<wa-pcs-file-upload multiple concurrency="2"></wa-pcs-file-upload>`,
+    );
+    const gateA = deferred<readonly { name: string; blob: Blob; filename: string }[]>();
+    const transferA = deferred<PcsUploadResult>();
+    const prepared: string[] = [];
+    const transferred: string[] = [];
+    el.prepare = file => {
+      prepared.push(file.name);
+      if (file.name === 'a.txt') return gateA.promise;
+      if (file.name === 'b.txt') return Promise.reject(new Error('reject b'));
+      return Promise.resolve([{ name: 'original', blob: file, filename: file.name }]);
+    };
+    el.transport = file => {
+      transferred.push(file.name);
+      if (file.name === 'a.txt') return transferA.promise;
+      return Promise.resolve({ status: 200 });
+    };
+    el.add([makeFile('a.txt'), makeFile('b.txt'), makeFile('c.txt')]);
+    el.start();
+    await waitUntil(() => transferred.includes('c.txt'));
+    expect(prepared).to.deep.equal(['a.txt', 'b.txt', 'c.txt']);
+    expect(transferred).to.deep.equal(['c.txt']);
+    expect(el.items[1].status).to.equal('failed');
+    expect(el.items[0].status).to.equal('preparing');
+    gateA.resolve([{ name: 'original', blob: makeFile('a.txt'), filename: 'a.txt' }]);
+    await waitUntil(() => transferred.includes('a.txt'));
+    transferA.resolve({ status: 200 });
+    await waitUntil(() => el.items[0].status === 'completed');
+  });
+
+  it('rechecks state after the start event so a synchronous listener can cancel or remove before preparation', async () => {
+    const el = await clientFixture<WaPcsFileUpload>(html`<wa-pcs-file-upload></wa-pcs-file-upload>`);
+    const prepare = sinon.spy(async (file: File) => [{ name: 'original', blob: file, filename: file.name }]);
+    el.prepare = prepare;
+    const [id] = el.add([makeFile('a.txt')]);
+    el.addEventListener('wa-pcs-upload-start', () => el.cancel(id), { once: true });
+    el.start();
+    await tick();
+    expect(prepare.called).to.equal(false);
+    expect(el.items[0].status).to.equal('canceled');
+
+    const removedEl = await clientFixture<WaPcsFileUpload>(html`<wa-pcs-file-upload></wa-pcs-file-upload>`);
+    const removedPrepare = sinon.spy(async (file: File) => [{ name: 'original', blob: file, filename: file.name }]);
+    removedEl.prepare = removedPrepare;
+    const [removedId] = removedEl.add([makeFile('b.txt')]);
+    removedEl.addEventListener('wa-pcs-upload-start', () => removedEl.removeItem(removedId), { once: true });
+    removedEl.start();
+    await tick();
+    expect(removedPrepare.called).to.equal(false);
+    expect(removedEl.items).to.have.lengthOf(0);
+  });
+
+  it('cancels every target before signaling active work and stops all queued work', async () => {
+    const el = await clientFixture<WaPcsFileUpload>(
+      html`<wa-pcs-file-upload multiple concurrency="2"></wa-pcs-file-upload>`,
+    );
+    const observedStatuses: string[][] = [];
+    const abortedChildren: number[] = [];
+    let started = 0;
+    const events = countEvents(el, ['wa-pcs-upload-start', 'wa-pcs-upload-cancel', 'wa-pcs-upload-error']);
+    el.transport = (_file, _parts, ctx) => {
+      started++;
+      return new Promise((_resolve, reject) => {
+        const children = [1, 2, 3].map(index => {
+          let aborted = false;
+          const onAbort = () => {
+            if (!aborted) {
+              aborted = true;
+              abortedChildren.push(index);
+              observedStatuses.push(el.items.map(item => item.status));
+            }
+            reject(new DOMException('aborted', 'AbortError'));
+          };
+          ctx.signal.addEventListener('abort', onAbort, { once: true });
+          return { onAbort };
+        });
+        void children;
+      });
+    };
+    el.add([makeFile('a.txt'), makeFile('b.txt'), makeFile('c.txt')]);
+    el.start();
+    await waitUntil(() => started === 2);
+    el.cancel();
+    expect(el.items.map(item => item.status)).to.deep.equal(['canceled', 'canceled', 'canceled']);
+    expect(observedStatuses[0]).to.deep.equal(['canceled', 'canceled', 'canceled']);
+    await tick();
+    expect(events.counts['wa-pcs-upload-start']).to.equal(2);
+    expect(events.counts['wa-pcs-upload-cancel']).to.equal(3);
+    expect(events.counts['wa-pcs-upload-error']).to.equal(0);
+    expect(abortedChildren.sort()).to.deep.equal([1, 1, 2, 2, 3, 3]);
+  });
+
+  it('cancels one transport that forwards the signal to three child operations with one terminal event', async () => {
+    const el = await clientFixture<WaPcsFileUpload>(html`<wa-pcs-file-upload></wa-pcs-file-upload>`);
+    const children = [0, 1, 2].map(() => new AbortController());
+    const events = countEvents(el, ['wa-pcs-upload-cancel', 'wa-pcs-upload-error', 'wa-pcs-upload-complete']);
+    let released = 0;
+    el.transport = async (_file, _parts, ctx) => {
+      await Promise.all(
+        children.map(
+          (child, index) =>
+            new Promise<never>((_resolve, reject) => {
+              const forward = () => {
+                released++;
+                child.abort();
+                reject(new DOMException('aborted', 'AbortError'));
+              };
+              if (ctx.signal.aborted) forward();
+              else ctx.signal.addEventListener('abort', forward, { once: true });
+              if (index === 2) {
+                child.signal.addEventListener('abort', () => {});
+              }
+            }),
+        ),
+      );
+      return { status: 200 };
+    };
+    el.add([makeFile('a.txt')]);
+    el.start();
+    await waitUntil(() => children.every(child => !child.signal.aborted));
+    el.cancel();
+    await tick();
+    expect(released).to.equal(3);
+    expect(children.every(child => child.signal.aborted)).to.equal(true);
+    expect(events.counts['wa-pcs-upload-cancel']).to.equal(1);
+    expect(events.counts['wa-pcs-upload-error']).to.equal(0);
+    expect(events.counts['wa-pcs-upload-complete']).to.equal(0);
+  });
+
+  it('ignores stale preparation and transport results after cancel, retry and removal', async () => {
+    const el = await clientFixture<WaPcsFileUpload>(html`<wa-pcs-file-upload></wa-pcs-file-upload>`);
+    const preparations = [
+      deferred<readonly { name: string; blob: Blob; filename: string }[]>(),
+      deferred<readonly { name: string; blob: Blob; filename: string }[]>(),
+    ];
+    let prepareCalls = 0;
+    let transportCalls = 0;
+    const transfer = deferred<PcsUploadResult>();
+    el.prepare = () => preparations[prepareCalls++].promise;
+    el.transport = (_file, _parts, ctx) => {
+      transportCalls++;
+      expect(ctx.attempt).to.equal(2);
+      return transfer.promise;
+    };
+    const [id] = el.add([makeFile('a.txt')]);
+    el.start();
+    await waitUntil(() => prepareCalls === 1);
+    el.cancel(id);
+    el.retry(id);
+    await waitUntil(() => prepareCalls === 2);
+    preparations[0].resolve([{ name: 'original', blob: makeFile('a.txt'), filename: 'a.txt' }]);
+    await tick();
+    expect(transportCalls).to.equal(0);
+    preparations[1].resolve([{ name: 'original', blob: makeFile('a.txt'), filename: 'a.txt' }]);
+    await waitUntil(() => transportCalls === 1);
+    expect(el.items[0].status).to.equal('transferring');
+    transfer.resolve({ status: 200 });
+    await waitUntil(() => el.items[0].status === 'completed');
+    expect(el.items[0].attempt).to.equal(2);
+
+    const lateEl = await clientFixture<WaPcsFileUpload>(html`<wa-pcs-file-upload></wa-pcs-file-upload>`);
+    const transfers = [deferred<PcsUploadResult>(), deferred<PcsUploadResult>()];
+    const complete = countEvents(lateEl, ['wa-pcs-upload-complete']);
+    lateEl.transport = (_file, _parts, ctx) => transfers[ctx.attempt - 1].promise;
+    const [lateId] = lateEl.add([makeFile('b.txt')]);
+    lateEl.start();
+    await waitUntil(() => lateEl.items[0].status === 'transferring');
+    lateEl.cancel(lateId);
+    lateEl.retry(lateId);
+    await waitUntil(() => lateEl.items[0].attempt === 2 && lateEl.items[0].status === 'transferring');
+    transfers[0].resolve({ status: 200 });
+    await tick();
+    expect(lateEl.items[0].status).to.equal('transferring');
+    expect(complete.counts['wa-pcs-upload-complete']).to.equal(0);
+    transfers[1].resolve({ status: 200 });
+    await waitUntil(() => lateEl.items[0].status === 'completed');
+    expect(complete.counts['wa-pcs-upload-complete']).to.equal(1);
+    expect(lateEl.items[0].attempt).to.equal(2);
+    expect(complete.details['wa-pcs-upload-complete'][0]).to.have.nested.property('detail.attempt', 2);
+  });
+
+  it('uses one validation decision and one reject event for mixed selections via picker, drop and add', async () => {
+    const paths = ['picker', 'drop', 'add'] as const;
+
+    for (const path of paths) {
+      const el = await clientFixture<WaPcsFileUpload>(
+        html`<wa-pcs-file-upload multiple accept="image/*" max-files="2"></wa-pcs-file-upload>`,
+      );
+      el.add([makeFile('initial.png', 'image/png')]);
+      await el.updateComplete;
+      const picker = el.shadowRoot!.querySelector<WaPcsFileInput>('wa-pcs-file-input')!;
+      expect(picker.capacity).to.equal(1);
+      expect(picker.getCapacity?.()).to.equal(1);
+      let rejects = 0;
+      let lastRejected: Array<{ file: File; reason: string }> = [];
+      el.addEventListener('wa-pcs-file-reject', (event: Event) => {
+        rejects++;
+        lastRejected = (event as CustomEvent).detail.rejected;
+      });
+      const files = [
+        makeFile('bad.txt', 'text/plain'),
+        makeFile('good1.png', 'image/png'),
+        makeFile('good2.png', 'image/png'),
+      ];
+
+      if (path === 'picker') {
+        const input = picker.shadowRoot!.querySelector<HTMLInputElement>('input[type="file"]')!;
+        const transfer = new DataTransfer();
+        files.forEach(file => transfer.items.add(file));
+        input.files = transfer.files;
+        input.dispatchEvent(new Event('change', { bubbles: true }));
+      } else if (path === 'drop') {
+        const dropzone = picker.shadowRoot!.querySelector<HTMLElement>('[part~="dropzone"]')!;
+        const transfer = new DataTransfer();
+        files.forEach(file => transfer.items.add(file));
+        dropzone.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: transfer }));
+      } else {
+        el.add(files);
+      }
+
+      await waitUntil(() => el.items.length === 2);
+      await tick();
+      expect(rejects, path).to.equal(1);
+      expect(el.items.map(item => item.file.name)).to.deep.equal(['initial.png', 'good1.png']);
+      expect(lastRejected.map(entry => [entry.file.name, entry.reason])).to.deep.equal([
+        ['bad.txt', 'type'],
+        ['good2.png', 'count'],
+      ]);
+      expect(picker.files).to.have.lengthOf(0);
+      await el.updateComplete;
+      const notice = el.shadowRoot!.querySelector('[part~="selection-error"]')!;
+      expect(notice).to.exist;
+      expect(notice.textContent).to.include('bad.txt');
+      expect(notice.textContent).to.include('good2.png');
+      expect(notice.textContent).to.include('not allowed');
+      expect(notice.textContent).to.include('Too many');
+    }
+  });
+
+  it('leaves existing items unchanged for all-invalid selections and keeps summary until the next selection or clearQueue', async () => {
+    const el = await clientFixture<WaPcsFileUpload>(
+      html`<wa-pcs-file-upload multiple accept="image/*" max-files="2" max-file-size="10"></wa-pcs-file-upload>`,
+    );
+    const initial = makeFile('keep.png', 'image/png');
+    el.add([initial]);
+    await el.updateComplete;
+    const picker = el.shadowRoot!.querySelector<WaPcsFileInput>('wa-pcs-file-input')!;
+    expect(picker.capacity).to.equal(1);
+    let rejects = 0;
+    el.addEventListener('wa-pcs-file-reject', () => rejects++);
+    const dropzone = picker.shadowRoot!.querySelector<HTMLElement>('[part~="dropzone"]')!;
+    const badTransfer = new DataTransfer();
+    badTransfer.items.add(makeFile('a.txt', 'text/plain'));
+    badTransfer.items.add(makeFile('huge.png', 'image/png', '123456789012345'));
+    dropzone.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: badTransfer }));
+    await waitUntil(() => rejects === 1);
+    await el.updateComplete;
+    expect(el.items).to.have.lengthOf(1);
+    expect(el.items[0].file).to.equal(initial);
+    expect(el.items[0].status).to.equal('queued');
+    const notice = el.shadowRoot!.querySelector('[part~="selection-error"]')!;
+    expect(notice.textContent).to.include('a.txt');
+
+    const goodTransfer = new DataTransfer();
+    goodTransfer.items.add(makeFile('next.png', 'image/png'));
+    dropzone.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: goodTransfer }));
+    await waitUntil(() => el.items.length === 2);
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('[part~="selection-error"]')).to.equal(null);
+
+    const picker2 = el.shadowRoot!.querySelector<WaPcsFileInput>('wa-pcs-file-input')!;
+    expect(picker2.capacity).to.equal(0);
+    let fullReject = 0;
+    el.addEventListener('wa-pcs-file-reject', () => fullReject++);
+    el.add([makeFile('over.png', 'image/png')]);
+    await el.updateComplete;
+    expect(fullReject).to.equal(1);
+    expect(el.shadowRoot!.querySelector('[part~="selection-error"]')!.textContent).to.include('over.png');
+    el.clearQueue();
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('[part~="selection-error"]')).to.equal(null);
+    expect(el.items).to.have.lengthOf(0);
+  });
+
+  it('keys rows by ID and clears stale failure descriptions on retry and removal', async () => {
+    const el = await clientFixture<WaPcsFileUpload>(html`<wa-pcs-file-upload multiple></wa-pcs-file-upload>`);
+    let rejectFirst = true;
+    const attempts: number[] = [];
+    el.transport = async (_file, _parts, ctx) => {
+      attempts.push(ctx.attempt);
+      if (rejectFirst && ctx.attempt === 1) {
+        rejectFirst = false;
+        throw new PcsUploadError('network');
+      }
+      return { status: 200 };
+    };
+    const [first, second] = el.add([makeFile('a.txt'), makeFile('b.txt')]);
+    await el.updateComplete;
+    const rowB = el.shadowRoot!.querySelector(`[data-id="${second}"]`)!;
+    const errorPromise = oneEvent(el, 'wa-pcs-upload-error');
+    el.start(first);
+    await errorPromise;
+    await el.updateComplete;
+    const failedRow = el.shadowRoot!.querySelector(`[data-id="${first}"]`)!;
+    expect(failedRow.getAttribute('role')).to.equal('group');
+    expect(failedRow.getAttribute('aria-label')).to.equal('a.txt');
+    const noteId = failedRow.getAttribute('aria-describedby')!;
+    expect(noteId).to.include(first);
+    expect(el.shadowRoot!.querySelector(`#${noteId}`)).to.exist;
+
+    el.retry(first);
+    await waitUntil(() => el.items[0].status === 'completed');
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector(`[data-id="${first}"]`)!.hasAttribute('aria-describedby')).to.equal(false);
+    expect(el.shadowRoot!.querySelector(`[data-id="${second}"]`)).to.equal(rowB);
+    expect(attempts).to.deep.equal([1, 2]);
+
+    el.removeItem(first);
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector(`[data-id="${first}"]`)).to.equal(null);
+    expect(el.shadowRoot!.querySelector(`[data-id="${second}"]`)).to.equal(rowB);
+  });
+
+  it('moves focus to the next enabled action, next/previous row, or picker after an action disappears', async () => {
+    const el = await clientFixture<WaPcsFileUpload>(
+      html`<wa-pcs-file-upload multiple action="/upload"></wa-pcs-file-upload>`,
+    );
+    let resolveTransfer!: (result: PcsUploadResult) => void;
+    const transfers: Array<ReturnType<typeof deferred<PcsUploadResult>>> = [];
+    el.transport = () => {
+      const gate = deferred<PcsUploadResult>();
+      transfers.push(gate);
+      resolveTransfer = gate.resolve;
+      return gate.promise;
+    };
+    const [first, second] = el.add([makeFile('a.txt'), makeFile('b.txt')]);
+    await el.updateComplete;
+    const startButton = el.shadowRoot!.querySelector<HTMLButtonElement>(
+      `button[data-action="start"][data-id="${first}"]`,
+    )!;
+    expect(startButton.textContent!.trim()).to.equal('Start upload');
+    startButton.focus();
+    startButton.click();
+    await el.updateComplete;
+    await tick();
+    const cancelButton = el.shadowRoot!.querySelector<HTMLButtonElement>(
+      `button[data-action="cancel"][data-id="${first}"]`,
+    )!;
+    expect(el.shadowRoot!.activeElement).to.equal(cancelButton);
+    cancelButton.focus();
+    cancelButton.click();
+    await el.updateComplete;
+    await tick();
+    const retryButton = el.shadowRoot!.querySelector<HTMLButtonElement>(
+      `button[data-action="retry"][data-id="${first}"]`,
+    )!;
+    expect(el.shadowRoot!.activeElement).to.equal(retryButton);
+
+    // Removing a focused row moves focus into the next row.
+    const removeRow = (id: string) =>
+      el.shadowRoot!.querySelector<HTMLButtonElement>(`button[data-action="remove"][data-id="${id}"]`)!;
+    removeRow(second).focus();
+    removeRow(second).click();
+    await el.updateComplete;
+    await tick();
+    expect(el.shadowRoot!.activeElement).to.equal(retryButton);
+
+    // Removing the last row moves focus to the picker's browse button through its shadow root.
+    removeRow(first).focus();
+    removeRow(first).click();
+    await el.updateComplete;
+    await tick();
+    const picker = el.shadowRoot!.querySelector<WaPcsFileInput>('wa-pcs-file-input')!;
+    const pickerBrowse = picker.shadowRoot!.querySelector<HTMLButtonElement>('button.browse')!;
+    expect(picker.shadowRoot!.activeElement).to.equal(pickerBrowse);
+
+    // Removing the last row also falls back to the picker.
+    const single = await clientFixture<WaPcsFileUpload>(html`<wa-pcs-file-upload></wa-pcs-file-upload>`);
+    const [onlyId] = single.add([makeFile('only.txt')]);
+    await single.updateComplete;
+    const removeOnly = single.shadowRoot!.querySelector<HTMLButtonElement>(
+      `button[data-action="remove"][data-id="${onlyId}"]`,
+    )!;
+    removeOnly.focus();
+    removeOnly.click();
+    await single.updateComplete;
+    await tick();
+    const onlyPicker = single.shadowRoot!.querySelector<WaPcsFileInput>('wa-pcs-file-input')!;
+    expect(onlyPicker.shadowRoot!.activeElement).to.equal(onlyPicker.shadowRoot!.querySelector('button.browse'));
+    expect(el.items.length).to.equal(0);
+    resolveTransfer({ status: 200 });
+  });
+
+  it('does not move focus when focus is elsewhere while an action disappears', async () => {
+    const el = await clientFixture<WaPcsFileUpload>(html`<wa-pcs-file-upload multiple></wa-pcs-file-upload>`);
+    const outside = document.createElement('button');
+    outside.textContent = 'outside';
+    document.body.append(outside);
+    try {
+      const [first] = el.add([makeFile('a.txt'), makeFile('b.txt')]);
+      await el.updateComplete;
+      const startButton = el.shadowRoot!.querySelector<HTMLButtonElement>(
+        `button[data-action="start"][data-id="${first}"]`,
+      )!;
+      startButton.focus();
+      outside.focus();
+      el.removeItem(first);
+      await el.updateComplete;
+      await tick();
+      expect(document.activeElement).to.equal(outside);
+      expect(el.shadowRoot!.activeElement).to.equal(null);
+    } finally {
+      outside.remove();
+    }
+  });
+
+  it('separates action labels from status announcements in English and Bulgarian', async () => {
+    const el = await clientFixture<WaPcsFileUpload>(
+      html`<wa-pcs-file-upload action="/upload" lang="bg-BG"></wa-pcs-file-upload>`,
+    );
+    const transfer = deferred<PcsUploadResult>();
+    el.transport = () => transfer.promise;
+    el.add([makeFile('a.txt')]);
+    await el.updateComplete;
+    const start = el.shadowRoot!.querySelector<HTMLButtonElement>('button[data-action="start"]')!;
+    expect(start.textContent!.trim()).to.equal('Започни качване');
+    expect(start.getAttribute('aria-label')).to.equal('Започни качване a.txt');
+    el.start();
+    await el.updateComplete;
+    const cancel = el.shadowRoot!.querySelector<HTMLButtonElement>('button[data-action="cancel"]')!;
+    expect(cancel.textContent!.trim()).to.equal('Откажи качването');
+    expect(el.shadowRoot!.querySelector('.live-region')!.textContent).to.include('Качването започна.');
+    expect(cancel.textContent!.trim()).not.to.include('Качването е отказано.');
+    transfer.resolve({ status: 200 });
+    await waitUntil(() => el.items[0].status === 'completed');
+  });
+
+  it('tracks indeterminate, estimate, clamped and zero-byte progress values', async () => {
+    const el = await clientFixture<WaPcsFileUpload>(html`<wa-pcs-file-upload></wa-pcs-file-upload>`);
+    const prepareGate = deferred<readonly { name: string; blob: Blob; filename: string }[]>();
+    const transferGate = deferred<PcsUploadResult>();
+    let ctxProgress!: (loaded: number, total?: number) => void;
+    el.prepare = () => prepareGate.promise;
+    el.transport = (_file, _parts, ctx) => {
+      ctxProgress = ctx.progress;
+      return transferGate.promise;
+    };
+    el.add([makeFile('a.txt', 'text/plain', '0123456789')]);
+    el.start();
+    await el.updateComplete;
+    const itemBar = () => el.shadowRoot!.querySelector<HTMLElement>('[part~="progress"]')!;
+    const aggregate = () => el.shadowRoot!.querySelector<HTMLElement>('.aggregate-track')!;
+    expect(itemBar().hasAttribute('aria-valuenow')).to.equal(false);
+    expect(aggregate().hasAttribute('aria-valuenow')).to.equal(false);
+
+    prepareGate.resolve([{ name: 'original', blob: new Blob(['0123456789']), filename: 'a.txt' }]);
+    await waitUntil(() => ctxProgress !== undefined);
+    await el.updateComplete;
+    expect(el.items[0].total).to.equal(10);
+    expect(itemBar().getAttribute('aria-valuenow')).to.equal('0');
+    expect(aggregate().getAttribute('aria-valuenow')).to.equal('0');
+
+    const live = el.shadowRoot!.querySelector('.live-region')!;
+    const liveText = live.textContent;
+    ctxProgress(4);
+    await el.updateComplete;
+    expect(el.items[0].total).to.equal(undefined);
+    expect(itemBar().hasAttribute('aria-valuenow')).to.equal(false);
+    expect(aggregate().hasAttribute('aria-valuenow')).to.equal(false);
+    expect(live.textContent).to.equal(liveText);
+    expect(el.shadowRoot!.querySelector('[part~="error"]')).to.equal(null);
+
+    ctxProgress(-5, -2);
+    await el.updateComplete;
+    expect(el.items[0].loaded).to.equal(0);
+    expect(el.items[0].total).to.equal(undefined);
+
+    ctxProgress(50, 10);
+    await el.updateComplete;
+    expect(el.items[0].loaded).to.equal(10);
+    expect(el.items[0].total).to.equal(10);
+    expect(itemBar().getAttribute('aria-valuenow')).to.equal('100');
+    expect(aggregate().getAttribute('aria-valuenow')).to.equal('100');
+    transferGate.resolve({ status: 200 });
+    await waitUntil(() => el.items[0].status === 'completed');
+    await el.updateComplete;
+    expect(itemBar().getAttribute('aria-valuenow')).to.equal('100');
+    expect(live.textContent).to.include('Upload complete.');
+
+    const zero = await clientFixture<WaPcsFileUpload>(html`<wa-pcs-file-upload></wa-pcs-file-upload>`);
+    const zeroGate = deferred<PcsUploadResult>();
+    zero.transport = () => zeroGate.promise;
+    zero.add([makeFile('empty.txt', 'text/plain', '')]);
+    zero.start();
+    await waitUntil(() => zero.items[0].status === 'transferring');
+    await zero.updateComplete;
+    expect(zero.shadowRoot!.querySelector('[part~="progress"]')!.getAttribute('aria-valuenow')).to.equal('0');
+    zeroGate.resolve({ status: 200 });
+    await waitUntil(() => zero.items[0].status === 'completed');
+    await zero.updateComplete;
+    expect(zero.shadowRoot!.querySelector('[part~="progress"]')!.getAttribute('aria-valuenow')).to.equal('100');
+    expect(zero.shadowRoot!.querySelector('.aggregate-track')!.getAttribute('aria-valuenow')).to.equal('100');
+  });
+
+  it('weights aggregate progress by bytes across active and completed items', async () => {
+    const el = await clientFixture<WaPcsFileUpload>(
+      html`<wa-pcs-file-upload multiple concurrency="2"></wa-pcs-file-upload>`,
+    );
+    const firstGate = deferred<PcsUploadResult>();
+    const secondGate = deferred<PcsUploadResult>();
+    let secondProgress!: (loaded: number, total?: number) => void;
+    el.transport = (file, _parts, ctx) => {
+      if (file.name === 'small.bin') return firstGate.promise;
+      secondProgress = ctx.progress;
+      return secondGate.promise;
+    };
+    el.add([
+      makeFile('small.bin', 'application/octet-stream', 'a'.repeat(1024)),
+      makeFile('large.bin', 'application/octet-stream', 'b'.repeat(9216)),
+    ]);
+    el.start();
+    await waitUntil(() => secondProgress !== undefined);
+    await el.updateComplete;
+    const aggregate = () => el.shadowRoot!.querySelector('.aggregate-track')!;
+    expect(aggregate().getAttribute('aria-valuenow')).to.equal('0');
+    firstGate.resolve({ status: 200 });
+    await waitUntil(() => el.items[0].status === 'completed');
+    await el.updateComplete;
+    expect(aggregate().getAttribute('aria-valuenow')).to.equal('10');
+    secondProgress(4608, 9216);
+    await el.updateComplete;
+    expect(aggregate().getAttribute('aria-valuenow')).to.equal('55');
+    secondGate.resolve({ status: 200 });
+    await waitUntil(() => el.items[1].status === 'completed');
+    await el.updateComplete;
+    expect(aggregate().getAttribute('aria-valuenow')).to.equal('100');
+  });
+
+  it('applies idle-timeout only to the built-in XHR transport', async () => {
+    const clock = sinon.useFakeTimers();
+    try {
+      const el = await clientFixture<WaPcsFileUpload>(
+        html`<wa-pcs-file-upload action="/upload" idle-timeout="500"></wa-pcs-file-upload>`,
+      );
+      const errorPromise = oneEvent(el, 'wa-pcs-upload-error');
+      el.add([makeFile('a.txt')]);
+      el.start();
+      await Promise.resolve();
+      await clock.tickAsync(500);
+      const failed = await errorPromise;
+      expect(failed.detail.error.code).to.equal('timeout');
+      await el.updateComplete;
+      expect(el.shadowRoot!.querySelector('[part~="error"]')!.textContent).to.include('timed out');
+
+      const custom = await clientFixture<WaPcsFileUpload>(
+        html`<wa-pcs-file-upload idle-timeout="500"></wa-pcs-file-upload>`,
+      );
+      const gate = deferred<PcsUploadResult>();
+      custom.transport = () => gate.promise;
+      const completePromise = oneEvent(custom, 'wa-pcs-upload-complete');
+      custom.add([makeFile('b.txt')]);
+      custom.start();
+      await Promise.resolve();
+      await clock.tickAsync(5000);
+      gate.resolve({ status: 200 });
+      const completed = await completePromise;
+      expect(completed.detail.result).to.deep.equal({ status: 200 });
+      expect(el.idleTimeout).to.equal(500);
+    } finally {
+      clock.restore();
+    }
+  });
+
+  it('resets progress on retry after a partial transfer and exposes stale-free descriptions', async () => {
+    const el = await clientFixture<WaPcsFileUpload>(html`<wa-pcs-file-upload></wa-pcs-file-upload>`);
+    const gates = [deferred<PcsUploadResult>(), deferred<PcsUploadResult>()];
+    const attempts: number[] = [];
+    el.transport = (_file, _parts, ctx) => {
+      attempts.push(ctx.attempt);
+      if (ctx.attempt === 1) {
+        ctx.progress(5, 10);
+        return Promise.reject(new PcsUploadError('network'));
+      }
+      return gates[1].promise;
+    };
+    const errorPromise = oneEvent(el, 'wa-pcs-upload-error');
+    el.add([makeFile('a.txt', 'text/plain', '0123456789')]);
+    el.start();
+    await errorPromise;
+    expect(el.items[0].loaded).to.equal(5);
+    el.retry();
+    await waitUntil(() => attempts.length === 2);
+    expect(el.items[0]).to.include({ status: 'transferring', attempt: 2, loaded: 0 });
+    expect(el.items[0].total).to.equal(10);
+    gates[1].resolve({ status: 200 });
+    await waitUntil(() => el.items[0].status === 'completed');
+    expect(el.items[0]).to.include({ loaded: 10, total: 10 });
   });
 });

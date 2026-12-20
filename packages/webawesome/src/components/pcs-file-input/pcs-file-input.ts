@@ -89,6 +89,12 @@ export default class WaPcsFileInput extends WebAwesomeFormAssociatedElement {
   /** The maximum size of one file in bytes. Omitted or non-positive means unbounded. */
   @property({ attribute: 'max-file-size', type: Number }) maxFileSize?: number;
 
+  /** @internal Remaining queue capacity supplied by a composing uploader. Property only. */
+  @property({ attribute: false }) capacity?: number;
+
+  /** @internal Live capacity resolver called at selection time by a composing uploader. Property only. */
+  @property({ attribute: false }) getCapacity?: () => number;
+
   /** Adds a clear button when files are selected. */
   @property({ attribute: 'with-clear', type: Boolean }) withClear = false;
 
@@ -291,11 +297,13 @@ export default class WaPcsFileInput extends WebAwesomeFormAssociatedElement {
       return false;
     }
 
+    const resolvedCapacity = typeof this.getCapacity === 'function' ? this.getCapacity() : this.capacity;
     const { accepted, rejected } = validatePcsFiles(inputFiles, {
       accept: this.accept,
       maxFiles: this.maxFiles,
       maxFileSize: this.maxFileSize,
       multiple: this.multiple,
+      ...(typeof resolvedCapacity === 'number' ? { capacity: resolvedCapacity } : {}),
     });
 
     if (rejected.length > 0) {

@@ -16,6 +16,19 @@ on:
         description: Run the full verification tier
         type: boolean
         default: true
+    outputs:
+      stageArtifactId:
+        description: Verified staged release artifact ID
+        value: ${{ jobs.build.outputs.stageArtifactId }}
+      stageDigest:
+        description: Verified staged release artifact digest
+        value: ${{ jobs.build.outputs.stageDigest }}
+      pagesArtifactId:
+        description: Verified Pages preview artifact ID
+        value: ${{ jobs.build.outputs.pagesArtifactId }}
+      pagesDigest:
+        description: Verified Pages preview artifact digest
+        value: ${{ jobs.build.outputs.pagesDigest }}
 
 permissions:
   contents: read
@@ -65,6 +78,11 @@ jobs:
     name: Build, verify, stage and preview Pages
     needs: checks
     runs-on: ubuntu-latest
+    outputs:
+      stageArtifactId: ${{ steps.upload-stage.outputs.artifact-id }}
+      stageDigest: ${{ steps.upload-stage.outputs.artifact-digest }}
+      pagesArtifactId: ${{ steps.upload-pages.outputs.artifact-id }}
+      pagesDigest: ${{ steps.upload-pages.outputs.artifact-digest }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -74,6 +92,8 @@ jobs:
           node-version: 26.x
       - name: Install locked dependencies
         run: npm ci --include=dev
+      - name: Apply temporary release package identity before generators
+        run: node peruncs/scripts/apply-build-identity.mjs
       - name: Build fork
         run: npm run build
       - name: Check lockfile discipline
@@ -86,7 +106,15 @@ jobs:
         run: node peruncs/scripts/build-pages.mjs --staged "$RUNNER_TEMP/pcs-stage" --out "$RUNNER_TEMP/pages-site"
       - name: Check staged release and Pages routes
         run: node peruncs/scripts/stage-release.mjs --check --out "$RUNNER_TEMP/pcs-stage" --pages-dir "$RUNNER_TEMP/pages-site"
-      - name: Upload Pages preview
+      - name: Upload verified stage artifact
+        id: upload-stage
+        uses: actions/upload-artifact@v4
+        with:
+          name: verified-stage
+          path: ${{ runner.temp }}/pcs-stage
+          if-no-files-found: error
+      - name: Upload verified Pages preview
+        id: upload-pages
         uses: actions/upload-artifact@v4
         with:
           name: pages-preview
@@ -205,6 +233,10 @@ jobs:
           npx cspell "src/components/pcs-*/**/*.{js,ts,json,html,css,md}" "src/internal/pcs/**/*.{js,ts,json,html,css,md}" "src/utilities/pcs-*.{js,ts,json,html,css,md}" "src/events/pcs-*.{js,ts,json,html,css,md}" --no-progress --config="../../cspell.json"
       - name: Run standalone hydration on all three engines
         run: node peruncs/scripts/check-hydration.mjs --all-browsers
+      - name: Run grid cascade checks in all documented shells
+        run: node peruncs/scripts/check-grid-cascade.mjs --json
+      - name: Run public consumer upload fixture
+        run: node peruncs/scripts/check-public-consumer.mjs --json
       - name: Upstream dev-server hydration in a separate checkout
         run: |
           set -euo pipefail
@@ -252,6 +284,11 @@ jobs:
             import "@peruncs/webawesome/dist/ssr/all.js";
             const html = renderString("<wa-pcs-combobox label=\"Probe\"><option value=\"a\">A</option></wa-pcs-combobox>");
             if (!html.includes("shadowrootmode") || !html.includes("wa-pcs-combobox")) throw new Error("packed SSR probe failed");
+            const upload = await import("@peruncs/webawesome/dist/utilities/pcs-upload.js");
+            const error = new upload.PcsUploadError("http", { status: 403, retryAfterMs: 500 });
+            if (!(error instanceof upload.PcsUploadError) || error.code !== "http" || error.status !== 403) throw new Error("packed upload error probe failed");
+            const pickerModule = await import("@peruncs/webawesome/dist/components/pcs-file-input/pcs-file-input.js");
+            if (!pickerModule.default) throw new Error("packed picker probe failed");
           '
           node "$GITHUB_WORKSPACE/peruncs/scripts/verify-build.mjs" \
             --package-dir "$RUNNER_TEMP/consumer/node_modules/@peruncs/webawesome" \

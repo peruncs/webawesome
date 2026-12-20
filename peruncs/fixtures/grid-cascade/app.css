@@ -1,0 +1,53 @@
+/* Application layers shared by every grid cascade fixture shell. */
+@layer layout, components, utils, app, theme;
+
+@layer layout {
+  .shell {
+    max-inline-size: 760px;
+    margin-inline: auto;
+    padding: 24px;
+  }
+
+  .section {
+    margin-block-start: 24px;
+  }
+
+  .narrow-shell {
+    inline-size: 320px;
+  }
+}
+
+@layer components {
+  .fixture-chip {
+    display: inline-block;
+    padding: 2px 6px;
+    border: 1px solid currentColor;
+    border-radius: 4px;
+    font: inherit;
+  }
+}
+
+@layer utils {
+  /* Reserved for fixture application utilities. */
+}
+
+@layer app {
+  #app-marker {
+    color: rgb(12, 34, 56);
+  }
+
+  .app-override .data-grid {
+    border-color: rgb(12, 34, 56);
+  }
+
+  .app-override .data-grid td#override-cell-name {
+    padding-block: 24px;
+    padding-inline: 20px;
+    border-block-end-color: rgb(12, 34, 56);
+    color: rgb(12, 34, 56);
+  }
+}
+
+@layer theme {
+  /* Reserved for fixture theme overrides. */
+}

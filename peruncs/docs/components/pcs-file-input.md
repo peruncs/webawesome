@@ -16,8 +16,9 @@ upload files. Use `wa-pcs-file-upload` for a transfer queue.
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@peruncs/webawesome@3.16.0-pcs.1/dist-cdn/styles/webawesome.css" />
 <script type="module" src="https://cdn.jsdelivr.net/npm/@peruncs/webawesome@3.16.0-pcs.1/dist-cdn/webawesome.loader.js"></script>
 
-<form enctype="multipart/form-data">
+<form action="/upload" method="post" enctype="multipart/form-data">
   <wa-pcs-file-input name="docs" label="Documents" multiple accept=".pdf,.txt,image/*" max-files="5" max-file-size="5242880" with-clear></wa-pcs-file-input>
+  <button type="submit">Upload</button>
 </form>
 ```
 
@@ -58,6 +59,12 @@ files are announced in a polite live region and shown in the `error` part. The s
 least one file is accepted; canceling the picker or dropping only invalid files keeps the previous selection.
 Duplicate names and reselecting the same file are allowed.
 
+When composed inside `wa-pcs-file-upload`, the inner picker receives internal, property-only `capacity` and
+`getCapacity` hints. The uploader uses them to pass live remaining queue capacity (including explicit zero when full)
+at selection time. They are not HTML attributes and are not part of the public picker API; `max-files="0"` still
+means unlimited and must not be used to signal a full queue. The uploader shares the same `validatePcsFiles` rules
+with `add()` and keeps one rejection summary for the last selection.
+
 ## Events
 
 | Event | Detail | When |
@@ -72,11 +79,23 @@ Duplicate names and reselecting the same file are allowed.
 User edits emit `input` then `change`. User clear emits `wa-clear` then `input` and `change`. Form reset and
 programmatic `clear()` empty the selection silently.
 
-## Form submission
+## Native form submission
 
 The element submits real `File` objects with native forms. In single mode it submits one named `File` entry; in
 multiple mode it submits repeated `File` entries under `name` (`new FormData(form).getAll('docs')`). An empty
-selection submits nothing.
+selection submits nothing. The picker alone needs no queue, network calls or image code; the browser sends the
+multipart form directly.
+
+```html
+<form action="/upload" method="post" enctype="multipart/form-data">
+  <wa-pcs-file-input name="docs" label="Documents" multiple accept=".pdf,.txt,image/*"></wa-pcs-file-input>
+  <button type="submit">Upload</button>
+</form>
+```
+
+Point `action` at your endpoint. For local development, run `node peruncs/fixtures/upload-server.mjs` and use its
+`http://127.0.0.1:PORT/upload` URL. On the documentation Pages demo, form submission is intercepted locally so no
+visitor file is sent to a public endpoint.
 
 ## Slots
 

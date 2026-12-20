@@ -1,0 +1,5 @@
+/* Admin after grid cutover: Core top-level layers sit before the application layers. */
+@layer wa-native, wa-base, wa-utilities, wa-color-palette, wa-color-variant,
+       wa-theme, wa-theme-dimension, wa-theme-overrides, layout, components, utils, app, theme;
+@import url('/dist-cdn/styles/themes/default.css');
+@import url('/dist-cdn/styles/webawesome.css');

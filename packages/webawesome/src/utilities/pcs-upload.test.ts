@@ -5,7 +5,10 @@ import { expect } from '@open-wc/testing';
 import {
   fileMatchesAccept,
   isPcsAbortError,
+  isPcsHttpStatus,
+  isPcsUploadSuccessStatus,
   pcsAbortError,
+  PcsUploadError,
   throwIfPcsAborted,
   validatePcsFiles,
 } from './pcs-upload.js';
@@ -105,6 +108,52 @@ describe('pcs-upload helpers', () => {
 
     it('handles empty input without rejecting', () => {
       expect(validatePcsFiles([], {})).to.deep.equal({ accepted: [], rejected: [] });
+    });
+  });
+
+  describe('status and error helpers', () => {
+    it('accepts only integer 2xx statuses as success and integer 100-599 statuses as HTTP statuses', () => {
+      for (const status of [200, 204, 299]) {
+        expect(isPcsUploadSuccessStatus(status)).to.equal(true);
+        expect(isPcsHttpStatus(status)).to.equal(true);
+      }
+      for (const status of [199, 300, 403, 500]) {
+        expect(isPcsUploadSuccessStatus(status)).to.equal(false);
+        expect(isPcsHttpStatus(status)).to.equal(true);
+      }
+      for (const status of [0, 99, 600, 200.5, Number.NaN, Infinity, '200', null, undefined]) {
+        expect(isPcsUploadSuccessStatus(status)).to.equal(false);
+        expect(isPcsHttpStatus(status)).to.equal(false);
+      }
+    });
+
+    it('constructs typed PcsUploadError values with optional status, retry delay and cause', () => {
+      const cause = new Error('socket');
+      const error = new PcsUploadError('http', { status: 429, retryAfterMs: 1500, cause });
+
+      expect(error).to.be.instanceOf(Error);
+      expect(error).to.be.instanceOf(PcsUploadError);
+      expect(error.name).to.equal('PcsUploadError');
+      expect(error.code).to.equal('http');
+      expect(error.status).to.equal(429);
+      expect(error.retryAfterMs).to.equal(1500);
+      expect(error.message).to.equal('Upload failed with status 429.');
+      expect(error.cause).to.equal(cause);
+
+      const custom = new PcsUploadError('network', 'custom text');
+      expect(custom.code).to.equal('network');
+      expect(custom.message).to.equal('custom text');
+      expect(custom.status).to.equal(undefined);
+      expect(custom.retryAfterMs).to.equal(undefined);
+
+      const invalid = new PcsUploadError('timeout', { status: Number.NaN, retryAfterMs: -1 });
+      expect(invalid.status).to.equal(undefined);
+      expect(invalid.retryAfterMs).to.equal(undefined);
+      expect(invalid.message).to.equal('The upload timed out.');
+
+      expect(new PcsUploadError('configuration') instanceof PcsUploadError).to.equal(true);
+      expect(new Error('plain') instanceof PcsUploadError).to.equal(false);
+      expect({ name: 'PcsUploadError', code: 'http', message: 'x' } instanceof PcsUploadError).to.equal(false);
     });
   });
 

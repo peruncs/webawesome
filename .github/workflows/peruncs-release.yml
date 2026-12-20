@@ -21,6 +21,7 @@ concurrency:
 jobs:
   verify:
     name: Full verification
+    if: github.event_name != 'workflow_dispatch'
     uses: ./.github/workflows/peruncs-verify.yml
     with:
       full: true
@@ -28,9 +29,11 @@ jobs:
   prepare:
     name: Stage, pack and record candidate
     needs: verify
+    if: always() && (needs.verify.result == 'success' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      actions: read
     outputs:
       version: ${{ steps.meta.outputs.version }}
       tag: ${{ steps.meta.outputs.tag }}
@@ -70,6 +73,14 @@ jobs:
           RESUME="false"
           STOP="false"
           if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            if [ "${GITHUB_REF_TYPE:-}" != "branch" ]; then
+              echo "Resume must run from main or maintenance/v*" >&2
+              exit 1
+            fi
+            case "${GITHUB_REF_NAME:-}" in
+              main|maintenance/v*) ;;
+              *) echo "Resume must run from main or maintenance/v* (found ${GITHUB_REF_NAME:-unknown})" >&2; exit 1 ;;
+            esac
             if [ "$RESUME_VERSION" != "$VERSION" ]; then
               echo "Requested version $RESUME_VERSION does not match release config $VERSION" >&2
               exit 1
@@ -80,8 +91,18 @@ jobs:
               echo "Tag $TAG_REF does not match release config tag $TAG" >&2
               exit 1
             fi
-            if [ "$(git rev-parse "$TAG_REF^{commit}")" != "$(git rev-parse HEAD)" ]; then
+            TAG_COMMIT="$(git rev-parse "$TAG_REF^{commit}")"
+            if [ "$TAG_COMMIT" != "$(git rev-parse HEAD)" ]; then
               echo "Tag $TAG_REF is not on the checked commit" >&2
+              exit 1
+            fi
+            git fetch --no-tags origin '+refs/heads/main:refs/remotes/origin/main' '+refs/heads/maintenance/*:refs/remotes/origin/maintenance/*'
+            REACHABLE="false"
+            for REF in $(git for-each-ref --format='%(refname)' refs/remotes/origin/main refs/remotes/origin/maintenance/); do
+              if git merge-base --is-ancestor "$TAG_COMMIT" "$REF"; then REACHABLE="true"; break; fi
+            done
+            if [ "$REACHABLE" != "true" ]; then
+              echo "Tag commit $TAG_COMMIT is not reachable from main or maintenance/v*" >&2
               exit 1
             fi
             if npm view "@peruncs/webawesome@${VERSION}" version >/dev/null 2>&1; then
@@ -97,15 +118,53 @@ jobs:
             echo "resume=$RESUME"
             echo "stop=$STOP"
           } >> "$GITHUB_OUTPUT"
-      - name: Build, verify, stage and check Pages
+      - name: Download verified stage and Pages artifacts by ID and digest
         if: steps.meta.outputs.resume != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STAGE_ARTIFACT_ID: ${{ needs.verify.outputs.stageArtifactId }}
+          STAGE_DIGEST: ${{ needs.verify.outputs.stageDigest }}
+          PAGES_ARTIFACT_ID: ${{ needs.verify.outputs.pagesArtifactId }}
+          PAGES_DIGEST: ${{ needs.verify.outputs.pagesDigest }}
         run: |
           set -euo pipefail
-          npm run build
-          git diff --exit-code HEAD -- package-lock.json
-          node peruncs/scripts/verify-build.mjs
-          node peruncs/scripts/stage-release.mjs --out "$RUNNER_TEMP/stage"
-          node peruncs/scripts/build-pages.mjs --staged "$RUNNER_TEMP/stage" --out "$RUNNER_TEMP/pages-site"
+          download_verified() {
+            local name="$1" id="$2" digest="$3" zip="$RUNNER_TEMP/verified-$1.zip" dir="$RUNNER_TEMP/verified-$1"
+            if ! [[ "$id" =~ ^[0-9]+$ ]] || ! [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              echo "Missing verified $name artifact ID or digest" >&2
+              exit 1
+            fi
+            curl -fsSL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" -o "$zip"
+            ACTUAL="sha256:$(sha256sum "$zip" | awk '{print $1}')"
+            if [ "$ACTUAL" != "$digest" ]; then
+              echo "Verified $name artifact digest mismatch (expected $digest, got $ACTUAL)" >&2
+              exit 1
+            fi
+            mkdir -p "$dir"
+            unzip -q "$zip" -d "$dir"
+          }
+          download_verified stage "$STAGE_ARTIFACT_ID" "$STAGE_DIGEST"
+          download_verified pages "$PAGES_ARTIFACT_ID" "$PAGES_DIGEST"
+          if [ -f "$RUNNER_TEMP/verified-stage/package.json" ]; then
+            STAGE_SRC="$RUNNER_TEMP/verified-stage"
+          elif [ -f "$RUNNER_TEMP/verified-stage/pcs-stage/package.json" ]; then
+            STAGE_SRC="$RUNNER_TEMP/verified-stage/pcs-stage"
+          else
+            echo "Verified stage artifact has no package.json" >&2
+            exit 1
+          fi
+          if [ -f "$RUNNER_TEMP/verified-pages/index.html" ]; then
+            PAGES_SRC="$RUNNER_TEMP/verified-pages"
+          elif [ -f "$RUNNER_TEMP/verified-pages/pages-site/index.html" ]; then
+            PAGES_SRC="$RUNNER_TEMP/verified-pages/pages-site"
+          else
+            echo "Verified Pages artifact has no index.html" >&2
+            exit 1
+          fi
+          rm -rf "$RUNNER_TEMP/stage" "$RUNNER_TEMP/pages-site"
+          mv "$STAGE_SRC" "$RUNNER_TEMP/stage"
+          mv "$PAGES_SRC" "$RUNNER_TEMP/pages-site"
           node peruncs/scripts/stage-release.mjs --check --out "$RUNNER_TEMP/stage" --pages-dir "$RUNNER_TEMP/pages-site"
       - name: Pack candidate, Pages archive and evidence
         if: steps.meta.outputs.resume != 'true'
@@ -113,6 +172,10 @@ jobs:
           VERSION: ${{ steps.meta.outputs.version }}
           MODE: ${{ steps.meta.outputs.mode }}
           TAG: ${{ steps.meta.outputs.tag }}
+          STAGE_ARTIFACT_ID: ${{ needs.verify.outputs.stageArtifactId }}
+          STAGE_DIGEST: ${{ needs.verify.outputs.stageDigest }}
+          PAGES_ARTIFACT_ID: ${{ needs.verify.outputs.pagesArtifactId }}
+          PAGES_DIGEST: ${{ needs.verify.outputs.pagesDigest }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
@@ -149,6 +212,17 @@ jobs:
               runId: process.env.GITHUB_RUN_ID,
               releaseMode: process.env.MODE,
               toolchain: { node: process.version, npm: process.env.NPM_VERSION || "" },
+              checks: {
+                fullVerify: "passed",
+                build: "passed",
+                verifyBuild: "passed",
+                stageCheck: "passed",
+                pagesPreview: "passed",
+              },
+              verifiedArtifacts: {
+                stage: { id: process.env.STAGE_ARTIFACT_ID, digest: process.env.STAGE_DIGEST },
+                pages: { id: process.env.PAGES_ARTIFACT_ID, digest: process.env.PAGES_DIGEST },
+              },
               candidateSha256: process.env.CANDIDATE_SHA,
               pagesSha256: process.env.PAGES_SHA,
               npmIntegrity: process.env.NPM_INTEGRITY,
@@ -218,6 +292,26 @@ jobs:
         with:
           node-version: 26.x
           registry-url: https://registry.npmjs.org
+      - name: Check release toolchain versions
+        run: |
+          set -euo pipefail
+          NODE_MAJOR="$(node -p 'Number(process.versions.node.split(".")[0])')"
+          if [ "$NODE_MAJOR" -ne 26 ]; then
+            echo "Release jobs require Node.js 26.x (found $(node --version))" >&2
+            exit 1
+          fi
+          NPM_VERSION="$(npm --version)"
+          node -e '
+            const [major, minor, patch] = process.argv[1].split(".").map(Number);
+            const ok =
+              (major === 11 && (minor > 21 || (minor === 21 && patch >= 0))) ||
+              (major === 12 && (minor > 2 || (minor === 2 && patch >= 0))) ||
+              major > 12;
+            if (!ok) {
+              console.error("Release jobs require npm >= 11.21.0 or >= 12.2.0 (found " + process.argv[1] + ")");
+              process.exit(1);
+            }
+          ' "$NPM_VERSION"
       - name: Download release assets
         uses: actions/download-artifact@v4
         with:
@@ -226,7 +320,6 @@ jobs:
       - name: Publish with OIDC trusted publishing
         run: |
           set -euo pipefail
-          test "$(node -p 'Number(process.versions.node.split(".")[0])')" -ge 26
           npm publish "$RUNNER_TEMP/assets/candidate.tgz" --access public --tag candidate
 
   verify-registry:
@@ -297,6 +390,26 @@ jobs:
         with:
           node-version: 26.x
           registry-url: https://registry.npmjs.org
+      - name: Check release toolchain versions
+        run: |
+          set -euo pipefail
+          NODE_MAJOR="$(node -p 'Number(process.versions.node.split(".")[0])')"
+          if [ "$NODE_MAJOR" -ne 26 ]; then
+            echo "Release jobs require Node.js 26.x (found $(node --version))" >&2
+            exit 1
+          fi
+          NPM_VERSION="$(npm --version)"
+          node -e '
+            const [major, minor, patch] = process.argv[1].split(".").map(Number);
+            const ok =
+              (major === 11 && (minor > 21 || (minor === 21 && patch >= 0))) ||
+              (major === 12 && (minor > 2 || (minor === 2 && patch >= 0))) ||
+              major > 12;
+            if (!ok) {
+              console.error("Release jobs require npm >= 11.21.0 or >= 12.2.0 (found " + process.argv[1] + ")");
+              process.exit(1);
+            }
+          ' "$NPM_VERSION"
       - name: Advance or verify latest
         env:
           VERSION: ${{ needs.prepare.outputs.version }}

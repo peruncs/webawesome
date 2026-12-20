@@ -1,11 +1,11 @@
 // Compares a Core-only page in pristine upstream Core vs the fork package and checks PCS lazy loading.
+import { build } from 'esbuild';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
-import { build } from 'esbuild';
 import { compareStrings, defaultRepoRoot, loadReleaseConfig } from './release-config.mjs';
 
 const PCS_CODE_RE = /(?:^|\/)(?:pcs-[^/]+|internal\/pcs|date-grid|grid-logic|pcs-localize)(?:\/|\.|$)/;
@@ -38,7 +38,11 @@ function normalizeInput(file, repoRoot, distDir) {
   }
   const marker = `${path.sep}node_modules${path.sep}`;
   const idx = abs.lastIndexOf(marker);
-  if (idx >= 0) return `node_modules/${abs.slice(idx + marker.length).split(path.sep).join('/')}`;
+  if (idx >= 0)
+    return `node_modules/${abs
+      .slice(idx + marker.length)
+      .split(path.sep)
+      .join('/')}`;
   return file.split(path.sep).join('/');
 }
 
@@ -168,7 +172,9 @@ export async function compareCore(options = {}) {
     return { ok: false, errors: [`Fork dist not found: ${forkDist}`], report };
   }
 
-  const available = CORE_PAGE_MODULES.filter(rel => existsSync(path.join(forkDist, rel)) && existsSync(path.join(coreDist, rel)));
+  const available = CORE_PAGE_MODULES.filter(
+    rel => existsSync(path.join(forkDist, rel)) && existsSync(path.join(coreDist, rel)),
+  );
   if (!available.some(rel => rel.startsWith('components/') && rel.endsWith('/input.js') === false)) {
     // Keep going: the component imports below are still compared even when a helper is absent.
   }
@@ -214,15 +220,18 @@ export async function compareCore(options = {}) {
     if (pcsInCore.length > 0) errors.push(`Core-only page pulls PCS code: ${pcsInCore.join(', ')}`);
     if (forkBundle.chunkHasPcs) errors.push('Core-only page pulls a chunk that contains PCS code');
     const pcsBaseline = baselineBundle.graphModules.filter(mod => PCS_CODE_RE.test(mod));
-    if (pcsBaseline.length > 0) errors.push(`Nearby baseline unexpectedly has PCS-like paths: ${pcsBaseline.join(', ')}`);
+    if (pcsBaseline.length > 0)
+      errors.push(`Nearby baseline unexpectedly has PCS-like paths: ${pcsBaseline.join(', ')}`);
 
     const diff = diffSets(baselineBundle.graphModules, forkBundle.graphModules);
     report.graphEqual = diff.onlyLeft.length === 0 && diff.onlyRight.length === 0;
     report.coreChunks = baselineBundle.chunkCount;
     report.forkChunks = forkBundle.chunkCount;
     if (!report.graphEqual) {
-      if (diff.onlyLeft.length) errors.push(`Fork Core-only graph is missing modules: ${diff.onlyLeft.slice(0, 8).join(', ')}`);
-      if (diff.onlyRight.length) errors.push(`Fork Core-only graph adds modules: ${diff.onlyRight.slice(0, 8).join(', ')}`);
+      if (diff.onlyLeft.length)
+        errors.push(`Fork Core-only graph is missing modules: ${diff.onlyLeft.slice(0, 8).join(', ')}`);
+      if (diff.onlyRight.length)
+        errors.push(`Fork Core-only graph adds modules: ${diff.onlyRight.slice(0, 8).join(', ')}`);
     }
     const rawAllowance = 16;
     const gzipAllowance = 16;
@@ -265,11 +274,18 @@ export async function compareCore(options = {}) {
         const pcsModules = graph.modules.filter(mod => /^dist\/components\/pcs-/.test(mod));
         const foreign = pcsModules.filter(mod => !mod.startsWith(`dist/components/${slug}/`));
         const worker = graph.modules.filter(mod => /pcs-image-worker/.test(mod));
+        const imageHeavy = graph.modules.filter(mod =>
+          /pcs-image-(?:prepare|worker)|pcs-image-cropper|(?:^|\/)[^/]*encoder/i.test(mod),
+        );
         if (foreign.length > 0) errors.push(`${slug}: pulls other PCS component modules: ${foreign.join(', ')}`);
-        if (slug === 'pcs-file-input' && worker.length > 0) errors.push(`${slug}: idle file input must not pull the image worker`);
-        if (slug === 'pcs-file-upload' && worker.length > 0) errors.push(`${slug}: plain upload must not pull the image worker`);
-        if (slug === 'pcs-file-upload' && graph.modules.some(mod => mod.includes('image-cropper'))) {
-          errors.push(`${slug}: plain upload must not pull the image cropper`);
+        if (slug === 'pcs-file-input' && worker.length > 0)
+          errors.push(`${slug}: idle file input must not pull the image worker`);
+        if (slug === 'pcs-file-upload' && worker.length > 0)
+          errors.push(`${slug}: plain upload must not pull the image worker`);
+        if ((slug === 'pcs-file-input' || slug === 'pcs-file-upload') && imageHeavy.length > 0) {
+          errors.push(
+            `${slug}: must not pull image preparation, cropper, worker or encoder modules: ${imageHeavy.join(', ')}`,
+          );
         }
         report.pcs.push({
           slug,

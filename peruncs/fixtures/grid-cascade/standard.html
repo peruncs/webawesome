@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Grid cascade · Standard Core / Pages</title>
+    <link rel="stylesheet" href="/dist-cdn/styles/themes/default.css" />
+    <link rel="stylesheet" href="/dist-cdn/styles/webawesome.css" />
+    <link rel="stylesheet" href="./app.css" />
+  </head>
+  <body>
+    <div class="shell">
+      <h1 id="page-title">Grid cascade fixture</h1>
+
+      <div id="stack" class="wa-stack">
+        <div>Stack one</div>
+        <div>Stack two</div>
+      </div>
+      <div id="gap-s" class="wa-gap-s"><span>Gap S1</span><span>Gap S2</span></div>
+      <div id="gap-xl" class="wa-gap-xl"><span>Gap XL1</span><span>Gap XL2</span></div>
+      <span id="visually-hidden" class="wa-visually-hidden">Screen reader only</span>
+      <span id="app-marker" class="app-marker">Application marker</span>
+      <wa-button id="non-grid-button">Save</wa-button>
+      <wa-input id="non-grid-input" label="Name"></wa-input>
+
+      <section data-grid-root class="section">
+        <h2 id="orders-heading">Orders</h2>
+        <form class="data-grid-toolbar" aria-controls="grid"><input name="q" aria-label="Filter orders" /></form>
+        <wa-pcs-data-grid id="grid" size="m" density="compact" zebra>
+          <div class="data-grid-batch-actions wa-cluster">
+            <span class="batch-count">Selected</span>
+            <button type="button" class="fixture-chip">Remove</button>
+          </div>
+          <div class="data-grid-sort-select">
+            <select aria-label="Sort by">
+              <option>Name</option>
+            </select>
+          </div>
+          <table class="data-grid" data-grid aria-labelledby="orders-heading">
+            <thead>
+              <tr>
+                <th><wa-checkbox class="select-all-checkbox" aria-label="Select all"></wa-checkbox></th>
+                <th data-col="name">Name</th>
+                <th data-col="amount">Amount</th>
+                <th data-col="status" class="sortable">
+                  <button type="button" class="sort-button" data-action="sort" data-value="status">Status</button>
+                </th>
+                <th data-col="actions">Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr data-id="1">
+                <td><wa-checkbox class="row-select-checkbox" value="1" aria-label="Select row 1"></wa-checkbox></td>
+                <td id="grid-cell-name">Alpha</td>
+                <td id="grid-cell-amount" data-amount>120.00</td>
+                <td>Open</td>
+                <td data-col="actions" class="data-grid-actions">
+                  <div class="wa-cluster"><button type="button" class="fixture-chip">Edit</button></div>
+                </td>
+              </tr>
+              <tr data-id="2">
+                <td><wa-checkbox class="row-select-checkbox" value="2" aria-label="Select row 2"></wa-checkbox></td>
+                <td>Beta</td>
+                <td data-amount>80.00</td>
+                <td>Closed</td>
+                <td data-col="actions" class="data-grid-actions">
+                  <div class="wa-cluster"><button type="button" class="fixture-chip">Edit</button></div>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </wa-pcs-data-grid>
+      </section>
+
+      <div class="app-override section">
+        <wa-pcs-data-grid id="override-grid" size="m" density="compact">
+          <table class="data-grid" data-grid aria-label="Override orders">
+            <thead>
+              <tr>
+                <th data-col="name">Name</th>
+                <th data-col="status">Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr data-id="1">
+                <td id="override-cell-name">Gamma</td>
+                <td>Open</td>
+              </tr>
+            </tbody>
+          </table>
+        </wa-pcs-data-grid>
+      </div>
+
+      <div class="narrow-shell section">
+        <wa-pcs-data-grid id="cards-grid" size="m" density="compact">
+          <div class="data-grid-sort-select">
+            <select aria-label="Sort cards">
+              <option>Name</option>
+            </select>
+          </div>
+          <table class="data-grid" data-grid aria-label="Card orders">
+            <thead>
+              <tr>
+                <th data-col="name">Name</th>
+                <th data-col="status">Status</th>
+                <th data-col="actions">Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr data-id="1">
+                <td id="card-cell-name">Delta</td>
+                <td id="card-cell-status">Open</td>
+                <td data-col="actions" class="data-grid-actions">
+                  <div class="wa-cluster"><button type="button" class="fixture-chip">Edit</button></div>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </wa-pcs-data-grid>
+      </div>
+
+      <table id="plain-table" class="section">
+        <caption>
+          Unrelated table
+        </caption>
+        <thead>
+          <tr>
+            <th>Column</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td id="plain-cell">Untouched</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <script type="module" src="/dist-cdn/webawesome.loader.js"></script>
+  </body>
+</html>

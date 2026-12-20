@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { buildIdentityPackage } from './apply-build-identity.mjs';
 import { PACKAGE_NAME, PAGES_BASE_URL, canonicalComponentUrl, defaultRepoRoot } from './release-config.mjs';
 import { rewriteMetadata, rewriteText } from './stage-release.mjs';
 
@@ -160,4 +161,27 @@ test('markdown hygiene rejects upstream PCS docs links and backslash-escaped Mar
   assert.equal(markdownHygieneErrors('PCS: https://webawesome.com/docs/components/pcs-combobox', 'doc').length, 1);
   assert.equal(markdownHygieneErrors('Escaped \\[link\\](target.md)', 'doc').length, 1);
   assert.deepEqual(markdownHygieneErrors('Code: `\\[x\\]`', 'doc'), []);
+});
+
+test('temporary build identity keeps exports, runtime dependencies and build scripts', () => {
+  const source = {
+    name: '@awesome.me/webawesome',
+    version: '3.16.0',
+    exports: { './dist/*': './dist/*' },
+    dependencies: { '@floating-ui/dom': '^1.6.0' },
+    scripts: { build: 'node scripts/build.js' },
+  };
+  const pkg = buildIdentityPackage(source, { components: ['wa-pcs-combobox'] }, '3.16.0-pcs.1');
+  assert.equal(pkg.name, PACKAGE_NAME);
+  assert.equal(pkg.version, '3.16.0-pcs.1');
+  assert.equal(pkg.homepage, `${PAGES_BASE_URL}/`);
+  assert.equal(pkg.repository.url, 'git+https://github.com/peruncs/webawesome.git');
+  assert.equal(pkg.bugs.url, 'https://github.com/peruncs/webawesome/issues');
+  assert.equal(pkg.license, 'MIT');
+  assert.deepEqual(pkg.publishConfig, { access: 'public' });
+  assert.equal(pkg.jsdelivr, './dist-cdn/webawesome.loader.js');
+  assert.deepEqual(pkg.exports, source.exports);
+  assert.deepEqual(pkg.dependencies, source.dependencies);
+  assert.deepEqual(pkg.scripts, source.scripts);
+  assert.equal(source.name, '@awesome.me/webawesome');
 });

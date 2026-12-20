@@ -222,10 +222,34 @@ ${body}
           const total = Math.max(file.size, 1);
           for (let step = 1; step <= 4; step++) {
             await new Promise(resolve => setTimeout(resolve, 120));
+            if (ctx.signal.aborted) throw new DOMException('Aborted', 'AbortError');
             ctx.progress?.(Math.round((total * step) / 4), total);
           }
           return { status: 200, body: { ok: true, name: file.name, bytes: total } };
         };
+      }
+    });
+    const waitForPicker = customElements.whenDefined('wa-pcs-file-input');
+    waitForPicker.then(() => {
+      for (const form of document.querySelectorAll('#pcs-live-demo form')) {
+        form.addEventListener('submit', event => {
+          event.preventDefault();
+          const data = new FormData(form);
+          const summary = [];
+          for (const [name, value] of data.entries()) {
+            summary.push(value instanceof File ? name + ': ' + value.name + ' (' + value.size + ' bytes)' : name + ': ' + value);
+          }
+          let output = form.parentElement.querySelector('.pcs-form-demo-output');
+          if (!output) {
+            output = document.createElement('p');
+            output.className = 'pcs-form-demo-output';
+            output.setAttribute('role', 'status');
+            form.insertAdjacentElement('afterend', output);
+          }
+          output.textContent = summary.length
+            ? 'Local Pages demo only; no files were sent. Prepared: ' + summary.join(', ')
+            : 'Local Pages demo only; no files were sent.';
+        });
       }
     });
   </script>

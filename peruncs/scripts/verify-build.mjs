@@ -6,11 +6,11 @@ import process from 'node:process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   ALLOWED_UPSTREAM_PATH,
-  PACKAGE_NAME,
   canonicalComponentUrl,
   compareStrings,
   defaultRepoRoot,
   loadReleaseConfig,
+  PACKAGE_NAME,
   validateReleaseConfig,
 } from './release-config.mjs';
 
@@ -46,14 +46,15 @@ function sha256(file) {
   return createHash('sha256').update(readFileSync(file)).digest('hex');
 }
 
-// dist is the unbundled ESM build and dist-cdn is the bundled CDN build, so only metadata, styles,
-// assets, skills and declaration files must match byte-for-byte.
-const SHARED_TREES = ['styles', 'assets', 'skills'];
+// dist is the unbundled ESM build and dist-cdn is the bundled CDN build, so metadata, styles,
+// assets and declaration files must match byte-for-byte. Generated llms/skills docs differ between the
+// trees when the fork identity is applied before generation (dist keeps fork docs, dist-cdn keeps Core
+// docs); both trees are checked separately below and stage-release regenerates and rewrites them.
+const SHARED_TREES = ['styles', 'assets'];
 const SHARED_FILES = [
   'custom-elements.json',
   'web-types.json',
   'vscode.html-custom-data.json',
-  'llms.txt',
   'custom-elements-jsx.d.ts',
   'webawesome.d.ts',
   'ssr/all.d.ts',
@@ -166,8 +167,10 @@ export async function verifyBuild(options = {}) {
   if (srcDirs) {
     const srcTags = srcDirs.map(dir => `wa-${dir}`).sort(compareStrings);
     const configured = [...tags].sort(compareStrings);
-    for (const tag of configured) if (!srcTags.includes(tag)) errors.push(`${tag}: no source directory in ${packageDir}`);
-    for (const tag of srcTags) if (!configured.includes(tag)) errors.push(`${tag}: source directory is not listed in release.json`);
+    for (const tag of configured)
+      if (!srcTags.includes(tag)) errors.push(`${tag}: no source directory in ${packageDir}`);
+    for (const tag of srcTags)
+      if (!configured.includes(tag)) errors.push(`${tag}: source directory is not listed in release.json`);
   } else if (!existsSync(path.join(packageDir, 'src'))) {
     warnings.push(`No source tree in ${packageDir}; checking built outputs only.`);
   }
@@ -204,7 +207,8 @@ export async function verifyBuild(options = {}) {
         const source = path.join(packageDir, 'src/styles', rel);
         if (!existsSync(target)) errors.push(`${label}/styles/${rel} is missing`);
         else if (statSync(target).size === 0) errors.push(`${label}/styles/${rel} is empty`);
-        else if (sha256(target) !== sha256(source)) errors.push(`${label}/styles/${rel} does not match src/styles/${rel}`);
+        else if (sha256(target) !== sha256(source))
+          errors.push(`${label}/styles/${rel} does not match src/styles/${rel}`);
       }
     }
 
@@ -212,7 +216,8 @@ export async function verifyBuild(options = {}) {
     const grammarDir = path.join(dir, 'assets/grammars');
     if (existsSync(grammarDir)) {
       const grammarFiles = walkFiles(grammarDir);
-      if (!grammarFiles.some(file => file.endsWith('.js'))) errors.push(`${label}/assets/grammars has no grammar modules`);
+      if (!grammarFiles.some(file => file.endsWith('.js')))
+        errors.push(`${label}/assets/grammars has no grammar modules`);
       for (const file of grammarFiles) {
         if (statSync(path.join(grammarDir, file)).size === 0) errors.push(`${label}/assets/grammars/${file} is empty`);
       }
@@ -221,7 +226,8 @@ export async function verifyBuild(options = {}) {
     for (const tag of tags) {
       const slug = tag.replace(/^wa-/, '');
       const componentFile = path.join(dir, 'components', slug, `${slug}.js`);
-      if (!existsSync(componentFile) || isEmptyFile(componentFile)) errors.push(`${label}/components/${slug}/${slug}.js is missing or empty`);
+      if (!existsSync(componentFile) || isEmptyFile(componentFile))
+        errors.push(`${label}/components/${slug}/${slug}.js is missing or empty`);
       for (const rel of [`components/${slug}/${slug}.d.ts`, `react/${slug}/index.js`, `react/${slug}/index.d.ts`]) {
         const file = path.join(dir, rel);
         if (!existsSync(file) || isEmptyFile(file)) errors.push(`${label}/${rel} is missing or empty`);
@@ -229,7 +235,8 @@ export async function verifyBuild(options = {}) {
       const reactFile = path.join(dir, 'react', slug, 'index.js');
       if (existsSync(reactFile)) {
         const text = readFileSync(reactFile, 'utf8');
-        if (!/export/.test(text) || text.length < 40) errors.push(`${label}/react/${slug}/index.js does not look like a generated wrapper`);
+        if (!/export/.test(text) || text.length < 40)
+          errors.push(`${label}/react/${slug}/index.js does not look like a generated wrapper`);
       }
       const ssrTypes = path.join(dir, 'ssr/all.d.ts');
       if (existsSync(ssrTypes) && !readFileSync(ssrTypes, 'utf8').includes(`components/${slug}/${slug}.js`)) {
@@ -245,8 +252,15 @@ export async function verifyBuild(options = {}) {
         for (const decl of mod.declarations ?? []) {
           if (decl.customElement) declarations.push(decl);
           for (const event of decl.events ?? []) {
-            if (!event.name || event.name === 'undefined' || event.reactName === 'onUndefined' || event.eventName === 'UndefinedEvent') {
-              errors.push(`${label}/custom-elements.json: ${decl.tagName ?? decl.name} has an invalid event entry: ${JSON.stringify(event)}`);
+            if (
+              !event.name ||
+              event.name === 'undefined' ||
+              event.reactName === 'onUndefined' ||
+              event.eventName === 'UndefinedEvent'
+            ) {
+              errors.push(
+                `${label}/custom-elements.json: ${decl.tagName ?? decl.name} has an invalid event entry: ${JSON.stringify(event)}`,
+              );
             }
           }
         }
@@ -260,7 +274,9 @@ export async function verifyBuild(options = {}) {
         }
         const expectedDoc = canonicalComponentUrl(tag);
         if (decl.documentation !== expectedDoc) {
-          errors.push(`${label}/custom-elements.json: <${tag}> documentation is ${JSON.stringify(decl.documentation)}, expected ${expectedDoc}`);
+          errors.push(
+            `${label}/custom-elements.json: <${tag}> documentation is ${JSON.stringify(decl.documentation)}, expected ${expectedDoc}`,
+          );
         }
         const description = decl.description || decl.summary || '';
         if (description.length < 20) errors.push(`${label}/custom-elements.json: <${tag}> has no description`);
@@ -276,7 +292,8 @@ export async function verifyBuild(options = {}) {
 
     const vscode = readJson(path.join(dir, 'vscode.html-custom-data.json'), errors);
     const vscodeNames = new Set((vscode?.tags ?? []).map(tag => tag.name));
-    for (const tag of tags) if (!vscodeNames.has(tag)) errors.push(`${label}/vscode.html-custom-data.json is missing ${tag}`);
+    for (const tag of tags)
+      if (!vscodeNames.has(tag)) errors.push(`${label}/vscode.html-custom-data.json is missing ${tag}`);
 
     const llmsPath = path.join(dir, 'llms.txt');
     if (existsSync(llmsPath)) {

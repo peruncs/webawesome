@@ -1,0 +1,4 @@
+/* Admin before grid cutover: Core styles are wrapped in the outer webawesome layer. */
+@layer webawesome, layout, components, utils, app, theme;
+@import url('/dist-cdn/styles/themes/default.css') layer(webawesome);
+@import url('/dist-cdn/styles/webawesome.css') layer(webawesome);

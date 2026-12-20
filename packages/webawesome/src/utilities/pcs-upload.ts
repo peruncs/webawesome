@@ -170,3 +170,106 @@ export function throwIfPcsAborted(signal: AbortSignal | undefined): void {
     throw pcsAbortError();
   }
 }
+
+/** Machine-readable failure categories for upload configuration, preparation and transfer. */
+export type PcsUploadErrorCode = 'configuration' | 'preparation' | 'invalid-result' | 'http' | 'network' | 'timeout';
+
+/** Optional information attached to a {@link PcsUploadError}. */
+export interface PcsUploadErrorOptions {
+  /** Human-readable fallback message. Components render localized text from `code` instead. */
+  message?: string;
+  /** HTTP status for `http` failures. */
+  status?: number;
+  /** Server-provided retry delay in milliseconds when a valid `Retry-After` header is present. */
+  retryAfterMs?: number;
+  /** Original error cause, when available. */
+  cause?: unknown;
+}
+
+function defaultUploadErrorMessage(code: PcsUploadErrorCode, status?: number): string {
+  switch (code) {
+    case 'configuration':
+      return 'The upload request is not configured correctly.';
+    case 'preparation':
+      return 'The file could not be prepared for upload.';
+    case 'invalid-result':
+      return 'The upload transport returned an invalid result.';
+    case 'http':
+      return status !== undefined ? `Upload failed with status ${status}.` : 'The server refused the upload.';
+    case 'network':
+      return 'The network connection failed.';
+    case 'timeout':
+      return 'The upload timed out.';
+  }
+}
+
+/**
+ * Typed upload failure. Consumers can narrow errors with `instanceof PcsUploadError` and switch on `code`
+ * without parsing translated text. `status` is present on HTTP failures and `retryAfterMs` is present when a
+ * valid `Retry-After` header accompanied the response.
+ */
+export class PcsUploadError extends Error {
+  readonly code: PcsUploadErrorCode;
+  readonly status?: number;
+  readonly retryAfterMs?: number;
+  declare readonly cause?: unknown;
+
+  /**
+   * Accept errors across separate copies of this module (for example CDN utility and component bundles).
+   * Library errors are identified by their name and machine-readable code, not by prototype identity.
+   */
+  static [Symbol.hasInstance](instance: unknown): boolean {
+    if (typeof instance !== 'object' || instance === null) {
+      return false;
+    }
+
+    const candidate = instance as { name?: unknown; code?: unknown; message?: unknown };
+
+    return (
+      candidate.name === 'PcsUploadError' &&
+      typeof candidate.code === 'string' &&
+      typeof candidate.message === 'string' &&
+      (Object.getPrototypeOf(instance) === PcsUploadError.prototype ||
+        Object.prototype.toString.call(instance) === '[object Error]')
+    );
+  }
+
+  constructor(code: PcsUploadErrorCode, messageOrOptions?: string | PcsUploadErrorOptions) {
+    const options: PcsUploadErrorOptions =
+      typeof messageOrOptions === 'string' ? { message: messageOrOptions } : (messageOrOptions ?? {});
+    super(options.message ?? defaultUploadErrorMessage(code, options.status));
+    this.name = 'PcsUploadError';
+    this.code = code;
+
+    if (options.cause !== undefined) {
+      Object.defineProperty(this, 'cause', {
+        value: options.cause,
+        writable: true,
+        configurable: true,
+        enumerable: false,
+      });
+    }
+
+    if (typeof options.status === 'number' && Number.isFinite(options.status)) {
+      this.status = options.status;
+    }
+
+    if (
+      typeof options.retryAfterMs === 'number' &&
+      Number.isFinite(options.retryAfterMs) &&
+      options.retryAfterMs >= 0
+    ) {
+      this.retryAfterMs = options.retryAfterMs;
+    }
+  }
+}
+
+/** True only for an integer HTTP status from 200 through 299. */
+export function isPcsUploadSuccessStatus(status: unknown): status is number {
+  return typeof status === 'number' && Number.isInteger(status) && status >= 200 && status <= 299;
+}
+
+/** True for an integer HTTP status in the 100-599 range. */
+export function isPcsHttpStatus(status: unknown): status is number {
+  return typeof status === 'number' && Number.isInteger(status) && status >= 100 && status <= 599;
+}

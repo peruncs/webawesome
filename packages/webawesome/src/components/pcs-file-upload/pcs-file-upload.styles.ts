@@ -12,6 +12,14 @@ export default css`
     display: block;
   }
 
+  .selection-error {
+    margin-block-start: var(--wa-space-xs);
+    color: var(--wa-color-danger-on-quiet);
+    font-size: var(--wa-font-size-smaller);
+    line-height: var(--wa-line-height-normal);
+    overflow-wrap: anywhere;
+  }
+
   .queue {
     display: flex;
     flex-direction: column;
@@ -46,6 +54,21 @@ export default css`
     border-radius: inherit;
     background-color: var(--wa-color-brand-fill-loud);
     transition: inline-size var(--wa-transition-fast);
+  }
+
+  .bar.indeterminate,
+  .aggregate-bar.indeterminate {
+    animation: pcs-upload-indeterminate 1.2s ease-in-out infinite alternate;
+  }
+
+  @keyframes pcs-upload-indeterminate {
+    from {
+      margin-inline-start: 0;
+    }
+
+    to {
+      margin-inline-start: 65%;
+    }
   }
 
   .item {
@@ -179,6 +202,11 @@ export default css`
     .aggregate-bar,
     .action {
       transition: none;
+    }
+
+    .bar.indeterminate,
+    .aggregate-bar.indeterminate {
+      animation: none;
     }
   }
 

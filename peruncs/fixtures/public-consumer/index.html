@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>PerunCS public consumer fixture</title>
+    <link rel="stylesheet" href="/dist-cdn/styles/webawesome.css" />
+    <link rel="stylesheet" href="/dist-cdn/styles/themes/default.css" />
+    <script type="module" src="/dist-cdn/webawesome.loader.js"></script>
+    <style>
+      body {
+        display: grid;
+        gap: 1rem;
+        padding: 1rem;
+        font-family: system-ui, sans-serif;
+      }
+      form,
+      section {
+        border: 1px solid #ccc;
+        padding: 0.75rem;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>PerunCS upload consumer fixture</h1>
+
+    <section id="native-section">
+      <h2>Native multipart form</h2>
+      <form
+        id="native-form"
+        action="__UPLOAD_URL__/upload"
+        method="post"
+        enctype="multipart/form-data"
+        target="native-sink"
+      >
+        <wa-pcs-file-input id="native-picker" name="doc" label="Document" required></wa-pcs-file-input>
+        <button id="native-submit" type="submit">Submit form</button>
+      </form>
+      <iframe name="native-sink" hidden title="Native submission sink"></iframe>
+    </section>
+
+    <section id="builtin-section">
+      <h2>Built-in HTTP transport</h2>
+      <wa-pcs-file-upload
+        id="builtin-upload"
+        label="Built-in upload"
+        action="__UPLOAD_URL__/upload?delay=1500"
+        method="POST"
+        field-name="upload"
+      ></wa-pcs-file-upload>
+    </section>
+
+    <section id="custom-section">
+      <h2>Custom synthetic transport</h2>
+      <wa-pcs-file-upload id="custom-upload" label="Custom upload"></wa-pcs-file-upload>
+    </section>
+
+    <output id="status" aria-live="polite"></output>
+
+    <script type="module">
+      await Promise.all([
+        customElements.whenDefined('wa-pcs-file-input'),
+        customElements.whenDefined('wa-pcs-file-upload'),
+      ]);
+      const custom = document.getElementById('custom-upload');
+      window.__customCalls = [];
+      custom.transport = async (file, parts, ctx) => {
+        window.__customCalls.push({ name: file.name, parts: parts.length, signal: Boolean(ctx.signal) });
+        for (let step = 1; step <= 2; step++) {
+          await new Promise(resolve => setTimeout(resolve, 15));
+          if (ctx.signal.aborted) throw new DOMException('Aborted', 'AbortError');
+          ctx.progress(Math.round((file.size * step) / 2), file.size);
+        }
+        return { status: 200, body: { synthetic: true, name: file.name, parts: parts.length } };
+      };
+      window.__fixtureReady = true;
+    </script>
+  </body>
+</html>

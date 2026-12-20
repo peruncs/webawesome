@@ -379,6 +379,128 @@ describe('<wa-pcs-image-cropper>', () => {
       expect(instances[0].destroyed).to.equal(true);
     });
 
+    it('revokes each created object URL exactly once per owner on replacement, removal and disconnect', async () => {
+      const originalCreate = URL.createObjectURL;
+      const originalRevoke = URL.revokeObjectURL;
+      const created: string[] = [];
+      const revoked: string[] = [];
+      URL.createObjectURL = (blob: Blob | MediaSource) => {
+        const url = originalCreate.call(URL, blob);
+        created.push(url);
+        return url;
+      };
+      URL.revokeObjectURL = (url: string) => {
+        revoked.push(url);
+        originalRevoke.call(URL, url);
+      };
+      try {
+        const first = await clientFixture<WaPcsImageCropper>(html`<wa-pcs-image-cropper></wa-pcs-image-cropper>`);
+        const second = await clientFixture<WaPcsImageCropper>(html`<wa-pcs-image-cropper></wa-pcs-image-cropper>`);
+        const fileA1 = await makeImageFile(120, 80);
+        const fileA2 = await makeImageFile(160, 90);
+        const fileB1 = await makeImageFile(100, 100);
+
+        await waitForImage(first, fileA1);
+        expect(created).to.have.lengthOf(1);
+        const urlA1 = created[0];
+        await waitForImage(second, fileB1);
+        expect(created).to.have.lengthOf(2);
+        const urlB1 = created[1];
+        expect(urlA1).to.not.equal(urlB1);
+        expect(revoked).to.have.lengthOf(0);
+
+        await waitForImage(first, fileA2);
+        expect(created).to.have.lengthOf(3);
+        const urlA2 = created[2];
+        expect(revoked.filter(url => url === urlA1)).to.have.lengthOf(1);
+        expect(revoked).to.not.include(urlB1);
+        expect(revoked).to.not.include(urlA2);
+
+        second.remove();
+        await new Promise(resolve => setTimeout(resolve, 0));
+        expect(revoked.filter(url => url === urlB1)).to.have.lengthOf(1);
+        expect(revoked.filter(url => url === urlA1)).to.have.lengthOf(1);
+        expect(revoked.filter(url => url === urlA2)).to.have.lengthOf(0);
+
+        first.remove();
+        await new Promise(resolve => setTimeout(resolve, 0));
+        expect(revoked.filter(url => url === urlA2)).to.have.lengthOf(1);
+        expect(revoked.filter(url => url === urlB1)).to.have.lengthOf(1);
+        expect(revoked.filter(url => url === urlA1)).to.have.lengthOf(1);
+        for (const url of created) {
+          expect(revoked.filter(entry => entry === url)).to.have.lengthOf(1);
+        }
+      } finally {
+        URL.createObjectURL = originalCreate;
+        URL.revokeObjectURL = originalRevoke;
+      }
+    });
+
+    it('ignores a file change during decode and cleans the replaced URL once', async () => {
+      const originalCreate = URL.createObjectURL;
+      const originalRevoke = URL.revokeObjectURL;
+      const created: string[] = [];
+      const revoked: string[] = [];
+      URL.createObjectURL = (blob: Blob | MediaSource) => {
+        const url = originalCreate.call(URL, blob);
+        created.push(url);
+        return url;
+      };
+      URL.revokeObjectURL = (url: string) => {
+        revoked.push(url);
+        originalRevoke.call(URL, url);
+      };
+      try {
+        const el = await clientFixture<WaPcsImageCropper>(html`<wa-pcs-image-cropper></wa-pcs-image-cropper>`);
+        const firstFile = await makeImageFile(200, 100, 'image/png', 'first.png');
+        const secondFile = await makeImageFile(120, 180, 'image/png', 'second.png');
+        el.file = firstFile;
+        await waitUntil(
+          () => el.shadowRoot!.querySelector<HTMLImageElement>('img.image')?.getAttribute('src') === created[0],
+          'first image src was not rendered',
+        );
+        const staleImage = el.shadowRoot!.querySelector<HTMLImageElement>('img.image')!;
+        const firstUrl = staleImage.src;
+        expect(firstUrl).to.equal(created[0]);
+        expect(created).to.have.lengthOf(1);
+        expect(el.crop).to.equal(undefined);
+
+        el.file = secondFile;
+        await el.updateComplete;
+        staleImage.dispatchEvent(new Event('load'));
+        expect(el.crop).to.equal(undefined);
+        await waitUntil(() => el.crop !== undefined, 'second image did not load', { timeout: 4000 });
+        await el.updateComplete;
+        const currentImage = el.shadowRoot!.querySelector<HTMLImageElement>('img.image')!;
+        const secondUrl = currentImage.src;
+        expect(secondUrl).to.not.equal(firstUrl);
+        expect(el.file).to.equal(secondFile);
+        expect(revoked.filter(url => url === firstUrl)).to.have.lengthOf(1);
+        expect(revoked.filter(url => url === secondUrl)).to.have.lengthOf(0);
+        expect(el.crop!.width).to.be.greaterThan(0);
+        expect(el.crop!.height).to.be.greaterThan(0);
+
+        staleImage.dispatchEvent(new Event('load'));
+        staleImage.dispatchEvent(new Event('error'));
+        await el.updateComplete;
+        expect(el.crop).to.not.equal(undefined);
+        expect(el.crop!.width).to.be.greaterThan(0);
+        expect(el.shadowRoot!.querySelector('.note.error')).to.equal(null);
+        expect(el.file).to.equal(secondFile);
+
+        el.remove();
+        await new Promise(resolve => setTimeout(resolve, 0));
+        expect(revoked.filter(url => url === secondUrl)).to.have.lengthOf(1);
+        expect(revoked.filter(url => url === firstUrl)).to.have.lengthOf(1);
+        for (const url of created) {
+          expect(revoked.filter(entry => entry === url)).to.have.lengthOf(1);
+        }
+      } finally {
+        URL.createObjectURL = originalCreate;
+        URL.revokeObjectURL = originalRevoke;
+      }
+    });
+
     it('degrades cleanly when the cropper adapter fails to load', async () => {
       const el = await clientFixture<WaPcsImageCropper>(html`<wa-pcs-image-cropper></wa-pcs-image-cropper>`);
       const loader = sinon.stub().rejects(new Error('blocked'));
