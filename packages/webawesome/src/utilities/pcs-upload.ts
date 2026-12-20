@@ -1,10 +1,23 @@
+export {
+  fileMatchesAccept,
+  validatePcsFiles,
+  type PcsFileLimits,
+  type PcsFileRejectReason,
+  type PcsFileRejection,
+  type PcsFileSelection,
+} from '../internal/pcs/file-selection.js';
+
 /** Lifecycle state of one queued upload item. */
 export type PcsUploadStatus = 'queued' | 'preparing' | 'transferring' | 'completed' | 'failed' | 'canceled';
 
 /** Context passed to `prepare` and `transport` for one attempt. */
 export type PcsUploadContext = { id: string; attempt: number; signal: AbortSignal };
 
-/** One prepared variant of an uploaded file. */
+/**
+ * One prepared variant of an uploaded file. `name` identifies the part, `blob` holds the bytes and `filename` is the
+ * suggested upload name. The uploader passes parts to the transport once; neither the uploader nor the built-in XHR
+ * transport mutates the original `File` or the part blobs.
+ */
 export type PcsPreparedPart = { name: string; blob: Blob; filename: string };
 
 /** Successful transport result. */
@@ -22,142 +35,25 @@ export type PcsUploadItem = {
   readonly error?: Error;
 };
 
-/** Optional preparation step, e.g. cropping or resizing an image before transfer. */
+/**
+ * Optional preparation step, e.g. cropping or resizing an image before transfer. Return one or more parts; do not
+ * mutate `file`, and stop work without emitting a result when `ctx.signal` aborts.
+ */
 export type PcsUploadPrepare = (file: File, ctx: PcsUploadContext) => Promise<readonly PcsPreparedPart[]>;
 
-/** Custom transfer implementation; receives the prepared parts and reports progress. */
+/**
+ * Custom transfer implementation; receives every prepared part once and returns one upload result. Forward
+ * `ctx.signal` to every child request, report progress through `ctx.progress`, and reject with an `AbortError` when
+ * the signal aborts. The uploader keeps ownership of the returned result and dispatches the terminal event.
+ */
 export type PcsUploadTransport = (
   file: File,
   parts: readonly PcsPreparedPart[],
   ctx: PcsUploadContext & { progress(loaded: number, total?: number): void },
 ) => Promise<PcsUploadResult>;
 
-/** Why a selected file was rejected. */
-export type PcsFileRejectReason = 'type' | 'size' | 'count';
-
-/** One rejected file and the reason. */
-export interface PcsFileRejection {
-  file: File;
-  reason: PcsFileRejectReason;
-}
-
-/** Selection limits shared by `wa-pcs-file-input`, `wa-pcs-file-upload` and `add()`. */
-export interface PcsFileLimits {
-  /** The `accept` attribute value: comma-separated extensions, MIME types or `type/*` wildcards. */
-  accept?: string;
-  /** Maximum accepted files per selection; omitted or non-positive means unbounded. */
-  maxFiles?: number;
-  /** Maximum size of one file in bytes; omitted or non-positive means unbounded. */
-  maxFileSize?: number;
-  /** Single selection accepts at most one file when true is not set. */
-  multiple?: boolean;
-  /** Overrides the computed capacity (e.g. remaining room in a queue). */
-  capacity?: number;
-}
-
-/** Returns true when the file matches the accept list. An empty list accepts every file. */
-export function fileMatchesAccept(file: File, accept: string | null | undefined): boolean {
-  const tokens = (accept ?? '')
-    .split(',')
-    .map(token => token.trim().toLowerCase())
-    .filter(Boolean);
-
-  if (tokens.length === 0) {
-    return true;
-  }
-
-  const name = (file.name ?? '').toLowerCase();
-  const type = (file.type ?? '').toLowerCase();
-
-  for (const token of tokens) {
-    if (token.startsWith('.')) {
-      if (name.endsWith(token)) {
-        return true;
-      }
-      continue;
-    }
-
-    if (token.endsWith('/*')) {
-      if (type.startsWith(token.slice(0, -1))) {
-        return true;
-      }
-      continue;
-    }
-
-    if (token.includes('/')) {
-      if (type === token) {
-        return true;
-      }
-      continue;
-    }
-
-    if (name.endsWith(`.${token}`)) {
-      return true;
-    }
-  }
-
-  return false;
-}
-
-/**
- * Applies the same validation to picker and drop input. Valid files are accepted in input order up to
- * capacity; rejected files carry a `type`, `size` or `count` reason.
- */
-export function validatePcsFiles(
-  files: File[] | FileList | readonly File[],
-  limits: PcsFileLimits = {},
-): { accepted: File[]; rejected: PcsFileRejection[] } {
-  const list = Array.from(files as ArrayLike<File>);
-  const maxFileSize =
-    typeof limits.maxFileSize === 'number' && Number.isFinite(limits.maxFileSize) && limits.maxFileSize > 0
-      ? limits.maxFileSize
-      : 0;
-  const maxFiles =
-    typeof limits.maxFiles === 'number' && Number.isFinite(limits.maxFiles) && limits.maxFiles > 0
-      ? Math.floor(limits.maxFiles)
-      : 0;
-  const batchCapacity = limits.multiple ? maxFiles || Number.POSITIVE_INFINITY : 1;
-  const capacity =
-    typeof limits.capacity === 'number' && Number.isFinite(limits.capacity)
-      ? Math.min(batchCapacity, Math.max(0, Math.floor(limits.capacity)))
-      : batchCapacity;
-
-  const accepted: File[] = [];
-  const rejected: PcsFileRejection[] = [];
-
-  for (const file of list) {
-    if (!fileMatchesAccept(file, limits.accept)) {
-      rejected.push({ file, reason: 'type' });
-      continue;
-    }
-
-    if (maxFileSize > 0 && file.size > maxFileSize) {
-      rejected.push({ file, reason: 'size' });
-      continue;
-    }
-
-    if (accepted.length >= capacity) {
-      rejected.push({ file, reason: 'count' });
-      continue;
-    }
-
-    accepted.push(file);
-  }
-
-  return { accepted, rejected };
-}
-
-/** Creates an `AbortError` in browsers and Node. */
-export function pcsAbortError(): Error {
-  if (typeof DOMException !== 'undefined') {
-    return new DOMException('The operation was aborted.', 'AbortError');
-  }
-
-  const error = new Error('The operation was aborted.');
-  error.name = 'AbortError';
-
-  return error;
-}
+/** Creates an `AbortError`, the error that a canceled `prepare` or `transport` hook rejects with. */
+export const pcsAbortError = (): Error => new DOMException('The operation was aborted.', 'AbortError');
 
 /** True for abort errors created by `AbortController.abort()` or `pcsAbortError()`. */
 export function isPcsAbortError(error: unknown): boolean {
@@ -186,22 +82,14 @@ export interface PcsUploadErrorOptions {
   cause?: unknown;
 }
 
-function defaultUploadErrorMessage(code: PcsUploadErrorCode, status?: number): string {
-  switch (code) {
-    case 'configuration':
-      return 'The upload request is not configured correctly.';
-    case 'preparation':
-      return 'The file could not be prepared for upload.';
-    case 'invalid-result':
-      return 'The upload transport returned an invalid result.';
-    case 'http':
-      return status !== undefined ? `Upload failed with status ${status}.` : 'The server refused the upload.';
-    case 'network':
-      return 'The network connection failed.';
-    case 'timeout':
-      return 'The upload timed out.';
-  }
-}
+const DEFAULT_MESSAGES: Readonly<Record<PcsUploadErrorCode, string>> = {
+  configuration: 'The upload request is not configured correctly.',
+  preparation: 'The file could not be prepared for upload.',
+  'invalid-result': 'The upload transport returned an invalid result.',
+  http: 'The server refused the upload.',
+  network: 'The network connection failed.',
+  timeout: 'The upload timed out.',
+};
 
 /**
  * Typed upload failure. Consumers can narrow errors with `instanceof PcsUploadError` and switch on `code`
@@ -212,55 +100,27 @@ export class PcsUploadError extends Error {
   readonly code: PcsUploadErrorCode;
   readonly status?: number;
   readonly retryAfterMs?: number;
-  declare readonly cause?: unknown;
+  readonly cause?: unknown;
 
   /**
-   * Accept errors across separate copies of this module (for example CDN utility and component bundles).
-   * Library errors are identified by their name and machine-readable code, not by prototype identity.
+   * Recognizes errors by name and code, because a page can load this module twice, for example as a component bundle and
+   * as a utility bundle.
    */
   static [Symbol.hasInstance](instance: unknown): boolean {
-    if (typeof instance !== 'object' || instance === null) {
-      return false;
-    }
-
-    const candidate = instance as { name?: unknown; code?: unknown; message?: unknown };
-
-    return (
-      candidate.name === 'PcsUploadError' &&
-      typeof candidate.code === 'string' &&
-      typeof candidate.message === 'string' &&
-      (Object.getPrototypeOf(instance) === PcsUploadError.prototype ||
-        Object.prototype.toString.call(instance) === '[object Error]')
-    );
+    return instance instanceof Error && instance.name === 'PcsUploadError';
   }
 
-  constructor(code: PcsUploadErrorCode, messageOrOptions?: string | PcsUploadErrorOptions) {
-    const options: PcsUploadErrorOptions =
-      typeof messageOrOptions === 'string' ? { message: messageOrOptions } : (messageOrOptions ?? {});
-    super(options.message ?? defaultUploadErrorMessage(code, options.status));
+  constructor(code: PcsUploadErrorCode, messageOrOptions: string | PcsUploadErrorOptions = {}) {
+    const { message, status, retryAfterMs, cause } =
+      typeof messageOrOptions === 'string'
+        ? ({ message: messageOrOptions } as PcsUploadErrorOptions)
+        : messageOrOptions;
+    super(message ?? (status === undefined ? DEFAULT_MESSAGES[code] : `Upload failed with status ${status}.`));
     this.name = 'PcsUploadError';
     this.code = code;
-
-    if (options.cause !== undefined) {
-      Object.defineProperty(this, 'cause', {
-        value: options.cause,
-        writable: true,
-        configurable: true,
-        enumerable: false,
-      });
-    }
-
-    if (typeof options.status === 'number' && Number.isFinite(options.status)) {
-      this.status = options.status;
-    }
-
-    if (
-      typeof options.retryAfterMs === 'number' &&
-      Number.isFinite(options.retryAfterMs) &&
-      options.retryAfterMs >= 0
-    ) {
-      this.retryAfterMs = options.retryAfterMs;
-    }
+    this.status = status;
+    this.retryAfterMs = retryAfterMs;
+    this.cause = cause;
   }
 }
 

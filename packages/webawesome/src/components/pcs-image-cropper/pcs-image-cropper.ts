@@ -1,729 +1,406 @@
 // cspell:ignore Perun
 
-import { html, isServer, type PropertyValues } from 'lit';
+import { html, isServer, nothing, type PropertyValues } from 'lit';
 import { customElement, property, query, state } from 'lit/decorators.js';
 import { ifDefined } from 'lit/directives/if-defined.js';
 import { keyed } from 'lit/directives/keyed.js';
+import { styleMap } from 'lit/directives/style-map.js';
 import { WaPcsCropApplyEvent } from '../../events/pcs-crop-apply.js';
 import { WaPcsCropCancelEvent } from '../../events/pcs-crop-cancel.js';
-import { pcsLabelsConverter, samePcsLabels, sanitizePcsLabels, type PcsLabels } from '../../internal/pcs/labels.js';
+import { drag } from '../../internal/drag.js';
+import {
+  fitCrop,
+  largestCrop,
+  moveCrop,
+  normalizeImageCrop,
+  resizeCrop,
+  type PcsImageCrop,
+} from '../../internal/pcs/image-geometry.js';
+import { PcsLocalized } from '../../internal/pcs/localized.js';
 import WebAwesomeElement from '../../internal/webawesome-element.js';
-import { getPcsDefaultLabels, PcsLocalizeController, setPcsDefaultLabels } from '../../utilities/pcs-localize.js';
+import visuallyHidden from '../../styles/component/visually-hidden.styles.js';
+import '../button/button.js';
+import '../radio-group/radio-group.js';
+import type WaRadioGroup from '../radio-group/radio-group.js';
+import '../radio/radio.js';
 import styles from './pcs-image-cropper.styles.js';
 
-/** Normalized crop rectangle: x, y, width and height are fractions (0-1) of the oriented image. */
-export interface PcsCropRect {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-}
+export type { PcsImageCrop } from '../../internal/pcs/image-geometry.js';
 
-/** One aspect ratio choice shown as a preset button. `null` means free crop. */
+/** One aspect ratio choice. */
 export interface PcsAspectRatio {
+  /** The text of the choice. */
   label: string;
+  /** Width / height, or `null` for a free crop. */
   value: number | null;
 }
 
-/**
- * Host-supplied lazy loader for an optional cropper library. The module's default export is constructed with
- * the preview image element, matching `cropperjs` v2.
- */
-export type PcsLoadCropper = () => Promise<{ default: new (el: HTMLImageElement) => unknown }>;
-
-interface DragState {
-  mode: 'move' | 'resize';
-  pointerId: number;
-  startX: number;
-  startY: number;
-  crop: PcsCropRect;
-  frameWidth: number;
-  frameHeight: number;
+/** The image that is on screen, with its size in pixels. */
+interface LoadedImage {
+  file: File;
+  ratio: number;
 }
 
-const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
+/** Crop movement for each arrow key, as horizontal and vertical steps. */
+const KEY_STEPS: Readonly<Record<string, readonly [number, number]>> = {
+  ArrowLeft: [-1, 0],
+  ArrowRight: [1, 0],
+  ArrowUp: [0, -1],
+  ArrowDown: [0, 1],
+};
 
-function finite(value: unknown, fallback: number): number {
-  return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
-}
+const parseRatio = (value: unknown): number | 'free' => {
+  const ratio = Number(value);
 
-function clampRect(input: Partial<PcsCropRect> | null | undefined): PcsCropRect {
-  const x = clamp(finite(input?.x, 0), 0, 1);
-  const y = clamp(finite(input?.y, 0), 0, 1);
-  const width = clamp(finite(input?.width, 1 - x), 0.001, 1 - x);
-  const height = clamp(finite(input?.height, 1 - y), 0.001, 1 - y);
-
-  return { x, y, width, height };
-}
-
-function defaultCrop(ratio: number | null, imageWidth: number, imageHeight: number): PcsCropRect {
-  if (ratio === null || imageWidth <= 0 || imageHeight <= 0) {
-    return { x: 0, y: 0, width: 1, height: 1 };
-  }
-
-  const fractionRatio = (ratio * imageHeight) / imageWidth;
-
-  if (fractionRatio >= 1) {
-    const height = 1 / fractionRatio;
-
-    return { x: 0, y: (1 - height) / 2, width: 1, height };
-  }
-
-  const width = fractionRatio;
-
-  return { x: (1 - width) / 2, y: 0, width, height: 1 };
-}
-
-function fitToAspect(rect: PcsCropRect, ratio: number | null, imageWidth: number, imageHeight: number): PcsCropRect {
-  const base = clampRect(rect);
-
-  if (ratio === null || imageWidth <= 0 || imageHeight <= 0) {
-    return base;
-  }
-
-  const fractionRatio = (ratio * imageHeight) / imageWidth;
-  const centerX = base.x + base.width / 2;
-  const centerY = base.y + base.height / 2;
-  let width = base.width;
-  let height = width / fractionRatio;
-
-  if (height > 1) {
-    height = 1;
-    width = height * fractionRatio;
-  }
-
-  if (width > 1) {
-    width = 1;
-    height = width / fractionRatio;
-  }
-
-  width = Math.max(0.001, width);
-  height = Math.max(0.001, height);
-
-  return {
-    x: clamp(centerX - width / 2, 0, 1 - width),
-    y: clamp(centerY - height / 2, 0, 1 - height),
-    width,
-    height,
-  };
-}
+  return Number.isFinite(ratio) && ratio > 0 ? ratio : 'free';
+};
 
 /**
- * @summary Image croppers show an image preview with an interactive crop selection, optional aspect ratio presets,
- *  and an optional host-supplied cropper library adapter. The host owns any dialog, dismissal and focus return.
+ * @summary Image croppers show an image preview with an interactive crop selection and optional aspect ratio presets.
+ *  The host owns any dialog, dismissal and focus return.
  * @documentation https://peruncs.github.io/webawesome/components/pcs-image-cropper/
  * @status experimental
  * @since 1.0
  *
+ * @dependency wa-button
+ * @dependency wa-radio
+ * @dependency wa-radio-group
+ *
  * @slot actions - Extra action controls placed next to the built-in reset, apply and cancel buttons.
  *
- * @event wa-pcs-crop-apply - Emitted when `apply()` or the apply button commits the normalized crop.
- * @event wa-pcs-crop-cancel - Emitted when `cancel()` or the cancel button is activated. Has no detail.
+ * @event {{ crop: PcsImageCrop }} wa-pcs-crop-apply - Emitted when `apply()` or the apply button commits the crop.
+ * @event wa-pcs-crop-cancel - Emitted when `cancel()` or the cancel button is activated.
  *
  * @csspart viewport - The image preview and selection area.
- * @csspart presets - The container for aspect ratio preset buttons.
+ * @csspart selection - The crop selection on top of the image.
+ * @csspart presets - The aspect ratio choices, a `<wa-radio-group>`.
  * @csspart actions - The container for the action slot and built-in buttons.
+ * @csspart error - The message shown when the file is not a readable image.
  */
 @customElement('wa-pcs-image-cropper')
-export default class WaPcsImageCropper extends WebAwesomeElement {
-  static css = styles;
+export default class WaPcsImageCropper extends PcsLocalized(WebAwesomeElement) {
+  static css = [visuallyHidden, styles];
 
-  static get defaultLabels(): PcsLabels {
-    return getPcsDefaultLabels(WaPcsImageCropper);
-  }
+  @query('.frame') private frame?: HTMLElement;
+  @query('.selection') private selection?: HTMLElement;
 
-  static set defaultLabels(value: unknown) {
-    setPcsDefaultLabels(WaPcsImageCropper, value);
-  }
-
-  private readonly localize = new PcsLocalizeController(this);
-
-  @query('.frame') private frameEl?: HTMLElement;
-  @query('.image') private imageEl?: HTMLImageElement;
-  @query('.selection') private selectionEl?: HTMLElement;
-
-  /** The preferred crop aspect ratio as width / height, or `free`. */
-  @property({
-    attribute: 'aspect-ratio',
-    reflect: true,
-    converter: {
-      fromAttribute: (value: string | null): number | 'free' => {
-        if (!value || value.trim().toLowerCase() === 'free') {
-          return 'free';
-        }
-
-        const parsed = Number(value);
-
-        return Number.isFinite(parsed) && parsed > 0 ? parsed : 'free';
-      },
-      toAttribute: (value: number | 'free'): string => String(value),
-    },
-  })
+  /** The crop aspect ratio as width / height, or `free`. Invalid values mean `free`. */
+  @property({ attribute: 'aspect-ratio', reflect: true, converter: { fromAttribute: parseRatio, toAttribute: String } })
   aspectRatio: number | 'free' = 'free';
 
-  /** Disables pointer and keyboard crop interactions and blocks `apply()`. */
+  /** Disables pointer and keyboard cropping and blocks `apply()`. */
   @property({ type: Boolean, reflect: true }) disabled = false;
 
-  private _labelsOverride: PcsLabels = {};
-
-  /** PerunCS label overrides, as a property or a JSON attribute. Invalid entries are ignored. */
-  @property({ attribute: 'labels', converter: pcsLabelsConverter })
-  get labels(): PcsLabels {
-    return this._labelsOverride;
-  }
-  set labels(value: PcsLabels) {
-    const next = sanitizePcsLabels(value);
-
-    if (!samePcsLabels(this._labelsOverride, next)) {
-      this._labelsOverride = next;
-    }
-  }
-
-  /** The image file to crop. The original `File` is never modified. */
+  /** The image file to crop. The file is never modified. */
   @property({ attribute: false }) file?: File;
 
-  /** Optional aspect ratio preset buttons. `null` values select free crop. */
+  /** Optional aspect ratio choices. A `null` value selects a free crop. */
   @property({ attribute: false }) aspectRatios?: readonly PcsAspectRatio[];
 
-  /** Optional lazy cropper library adapter, called only after a file is ready. */
-  @property({ attribute: false }) loadCropper?: PcsLoadCropper;
+  @state() private objectUrl?: string;
+  @state() private loaded?: LoadedImage;
+  @state() private hasError = false;
+  @state() private currentCrop: PcsImageCrop = largestCrop(null, 1);
 
-  @state() private _objectUrl?: string;
-  @state() private _ready = false;
-  @state() private _imageError = false;
-  @state() private _adapterUnavailable = false;
-  @state() private _crop: PcsCropRect = { x: 0, y: 0, width: 1, height: 1 };
+  /** A crop that was assigned before its image finished loading. */
+  private requested?: { file?: File; crop: PcsImageCrop };
 
-  private _naturalWidth = 0;
-  private _naturalHeight = 0;
-  private _currentFile?: File;
-  private _loadToken = 0;
-  private _adapterToken = 0;
-  private _adapterInstance?: { destroy?: () => void };
-  private _pendingCrop?: PcsCropRect;
-  private _drag?: DragState;
-
-  /** The normalized crop rectangle within the oriented image, or `undefined` until the image is ready. */
-  get crop(): PcsCropRect | undefined {
-    return this._ready ? { ...this._crop } : undefined;
+  /** The loaded image, but only while it belongs to the current `file`. */
+  private get image(): LoadedImage | undefined {
+    return this.loaded?.file === this.file ? this.loaded : undefined;
   }
 
-  set crop(value: PcsCropRect | undefined) {
+  private get ratio(): number | null {
+    const ratio = parseRatio(this.aspectRatio);
+
+    return ratio === 'free' ? null : ratio;
+  }
+
+  /**
+   * The crop as fractions (0-1) of the oriented image, or `undefined` until the image is ready. A crop assigned earlier
+   * is kept for the current `file` and applied when it loads. Assign `undefined` to reset.
+   */
+  @property({ attribute: false })
+  get crop(): PcsImageCrop | undefined {
+    return this.image && { ...this.currentCrop };
+  }
+
+  set crop(value: PcsImageCrop | undefined) {
     if (!value) {
       this.reset();
-
-      return;
-    }
-
-    const ratio = this.currentRatio();
-
-    if (this._ready) {
-      this._crop = fitToAspect(clampRect(value), ratio, this._naturalWidth, this._naturalHeight);
-      this._pendingCrop = undefined;
+    } else if (this.image) {
+      this.currentCrop = fitCrop(value, this.ratio, this.image.ratio);
     } else {
-      this._pendingCrop = clampRect(value);
-      this._crop = this._pendingCrop;
+      this.requested = { file: this.file, crop: normalizeImageCrop(value) };
     }
-
-    this.requestUpdate('crop');
   }
 
   override connectedCallback() {
     super.connectedCallback();
 
-    if (!isServer && this.file && this._currentFile !== this.file) {
-      this.syncFile();
+    if (this.hasUpdated && !this.objectUrl) {
+      this.loadFile();
     }
   }
 
   override disconnectedCallback() {
     super.disconnectedCallback();
-    this._loadToken++;
-    this._adapterToken++;
-    this._drag = undefined;
-    this.destroyAdapter();
-    this.revokeObjectUrl();
-    this._currentFile = undefined;
-    this._ready = false;
+
+    // Moving the element disconnects and reconnects it in one task. Only a real removal unloads the image.
+    queueMicrotask(() => {
+      if (!this.isConnected) {
+        // The user's crop comes back with the image when the element is added again.
+        if (this.image) {
+          this.requested = { file: this.image.file, crop: this.currentCrop };
+        }
+
+        this.unloadFile();
+      }
+    });
   }
 
-  protected override updated(changedProperties: PropertyValues<this>) {
-    super.updated(changedProperties);
+  protected override willUpdate(changedProperties: PropertyValues<this>) {
+    super.willUpdate(changedProperties);
 
-    if (isServer) {
-      return;
-    }
+    if (!isServer && changedProperties.has('file')) {
+      // A crop belongs to the file that it was made for.
+      if (this.requested?.file !== this.file) {
+        this.requested = undefined;
+      }
 
-    if (changedProperties.has('file') && this.isConnected) {
-      this.syncFile();
-    }
-
-    if (changedProperties.has('aspectRatio') && this._ready) {
-      if (this._pendingCrop) {
-        const pending = this._pendingCrop;
-        this._pendingCrop = undefined;
-        this._crop = fitToAspect(pending, this.currentRatio(), this._naturalWidth, this._naturalHeight);
-      } else {
-        this._crop = fitToAspect(this._crop, this.currentRatio(), this._naturalWidth, this._naturalHeight);
+      // Outside the page nobody would release the image. It loads when the element comes back.
+      if (this.isConnected) {
+        this.loadFile();
       }
     }
 
-    if (
-      (changedProperties.has('loadCropper') || changedProperties.has('file')) &&
-      this._ready &&
-      this._objectUrl &&
-      this.isConnected
-    ) {
-      void this.loadAdapter();
+    if (changedProperties.has('aspectRatio') && this.image) {
+      this.currentCrop = fitCrop(this.currentCrop, this.ratio, this.image.ratio);
+    }
+  }
+
+  /** Moves focus to the crop selection when an image is ready and the cropper is enabled. */
+  override focus(options?: FocusOptions) {
+    if (!this.disabled) {
+      this.selection?.focus(options);
     }
   }
 
   /** Restores the largest centered crop for the current aspect ratio. */
   reset() {
-    this._pendingCrop = undefined;
+    this.requested = undefined;
 
-    if (!isServer) {
-      this._crop = defaultCrop(this.currentRatio(), this._naturalWidth, this._naturalHeight);
-    } else {
-      this._crop = { x: 0, y: 0, width: 1, height: 1 };
+    if (this.image) {
+      this.currentCrop = largestCrop(this.ratio, this.image.ratio);
     }
-
-    this.requestUpdate();
   }
 
-  /** Emits `wa-pcs-crop-apply` with the normalized crop when the image is ready and the cropper is enabled. */
+  /** Emits `wa-pcs-crop-apply` with the current crop. Does nothing while disabled or before the image is ready. */
   apply() {
-    if (this.disabled || !this.file || !this._ready) {
+    if (this.disabled || !this.image) {
       return;
     }
 
-    const rect = fitToAspect(clampRect(this._crop), this.currentRatio(), this._naturalWidth, this._naturalHeight);
-    this._crop = rect;
-    this.dispatchEvent(new WaPcsCropApplyEvent({ crop: { ...rect } }));
+    // The aspect ratio may have changed in this task, before the next render.
+    this.currentCrop = fitCrop(this.currentCrop, this.ratio, this.image.ratio);
+    this.dispatchEvent(new WaPcsCropApplyEvent({ crop: { ...this.currentCrop } }));
   }
 
-  /** Emits `wa-pcs-crop-cancel` without detail. */
+  /** Emits `wa-pcs-crop-cancel`. */
   cancel() {
     this.dispatchEvent(new WaPcsCropCancelEvent());
   }
 
-  private currentRatio(): number | null {
-    return typeof this.aspectRatio === 'number' && Number.isFinite(this.aspectRatio) && this.aspectRatio > 0
-      ? this.aspectRatio
-      : null;
-  }
+  private loadFile() {
+    this.unloadFile();
 
-  private revokeObjectUrl() {
-    const url = this._objectUrl;
-
-    if (url && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
-      try {
-        URL.revokeObjectURL(url);
-      } catch {
-        // Revoking an already released URL must not break cleanup.
-      }
-    }
-
-    this._objectUrl = undefined;
-  }
-
-  private destroyAdapter() {
-    const adapter = this._adapterInstance;
-    this._adapterInstance = undefined;
-
-    if (adapter && typeof adapter.destroy === 'function') {
-      try {
-        adapter.destroy();
-      } catch {
-        // A failing adapter must not prevent cleanup.
-      }
-    }
-  }
-
-  private syncFile() {
-    const file = this.file;
-
-    if (file === this._currentFile && (this._objectUrl !== undefined || this._imageError)) {
+    if (!this.file) {
       return;
     }
 
-    this._loadToken++;
-    this._adapterToken++;
-    this.destroyAdapter();
-    this.revokeObjectUrl();
-    this._ready = false;
-    this._imageError = false;
-    this._adapterUnavailable = false;
-    this._naturalWidth = 0;
-    this._naturalHeight = 0;
-    this._pendingCrop = undefined;
-    this._crop = defaultCrop(this.currentRatio(), 0, 0);
-    this._currentFile = file;
+    if (this.file.type && !this.file.type.startsWith('image/')) {
+      this.hasError = true;
+    } else {
+      this.objectUrl = URL.createObjectURL(this.file);
+    }
+  }
 
-    if (!file) {
-      this.requestUpdate();
-
-      return;
+  private unloadFile() {
+    if (this.objectUrl) {
+      URL.revokeObjectURL(this.objectUrl);
     }
 
-    const canCreate =
-      typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function' && typeof File !== 'undefined';
-    const looksLikeImage = typeof file.type !== 'string' || file.type === '' || file.type.startsWith('image/');
-
-    if (!canCreate || !looksLikeImage) {
-      this._imageError = true;
-      this.requestUpdate();
-
-      return;
-    }
-
-    try {
-      this._objectUrl = URL.createObjectURL(file);
-    } catch {
-      this._imageError = true;
-    }
-
-    this.requestUpdate();
+    this.objectUrl = undefined;
+    this.loaded = undefined;
+    this.hasError = false;
   }
 
   private handleImageLoad = (event: Event) => {
-    const image = this.imageEl;
+    const { naturalWidth, naturalHeight, src } = event.target as HTMLImageElement;
 
-    if (!image || event.target !== image || !this._objectUrl || image.getAttribute('src') !== this._objectUrl) {
+    // The event of a replaced image can still be on its way.
+    if (!this.file || src !== this.objectUrl) {
       return;
     }
 
-    if (!image.naturalWidth || !image.naturalHeight) {
-      this._imageError = true;
-      this.requestUpdate();
-
+    if (!naturalWidth || !naturalHeight) {
+      this.hasError = true;
       return;
     }
 
-    this._naturalWidth = image.naturalWidth;
-    this._naturalHeight = image.naturalHeight;
-    this._ready = true;
-    this._imageError = false;
-
-    if (this._pendingCrop) {
-      const pending = this._pendingCrop;
-      this._pendingCrop = undefined;
-      this._crop = fitToAspect(pending, this.currentRatio(), this._naturalWidth, this._naturalHeight);
-    } else {
-      this._crop = defaultCrop(this.currentRatio(), this._naturalWidth, this._naturalHeight);
-    }
-
-    this.requestUpdate();
-    void this.loadAdapter();
+    const ratio = naturalWidth / naturalHeight;
+    const requested = this.requested?.file === this.file ? this.requested.crop : undefined;
+    this.requested = undefined;
+    this.loaded = { file: this.file, ratio };
+    this.currentCrop = requested ? fitCrop(requested, this.ratio, ratio) : largestCrop(this.ratio, ratio);
   };
 
   private handleImageError = (event: Event) => {
-    const image = this.imageEl;
-
-    if (!image || event.target !== image || !this._objectUrl || image.getAttribute('src') !== this._objectUrl) {
-      return;
+    if ((event.target as HTMLImageElement).src === this.objectUrl) {
+      this.hasError = true;
     }
-
-    this._ready = false;
-    this._imageError = true;
-    this.requestUpdate();
   };
 
-  private async loadAdapter() {
-    const loader = this.loadCropper;
-    const token = ++this._adapterToken;
+  private handlePointerDown = (event: PointerEvent) => {
+    const { image, frame } = this;
 
-    this.destroyAdapter();
-
-    if (!loader || !this._ready || !this.imageEl) {
-      this._adapterUnavailable = false;
-
-      return;
-    }
-
-    // Existing library registrations are respected; this element never defines cropper-* elements itself.
-    const hasExistingLibraryRegistration =
-      typeof customElements !== 'undefined' && Boolean(customElements.get('cropper-canvas'));
-    void hasExistingLibraryRegistration;
-
-    try {
-      const module = await loader();
-
-      if (token !== this._adapterToken || !this._ready || !this.imageEl || !this.isConnected) {
-        return;
-      }
-
-      const Adapter = module?.default;
-
-      if (typeof Adapter !== 'function') {
-        throw new Error('The cropper adapter has no default export');
-      }
-
-      this._adapterInstance = new Adapter(this.imageEl) as { destroy?: () => void };
-      this._adapterUnavailable = false;
-      this.requestUpdate();
-    } catch {
-      if (token !== this._adapterToken) {
-        return;
-      }
-
-      this._adapterUnavailable = true;
-      this.requestUpdate();
-    }
-  }
-
-  private moveCropFrom(base: PcsCropRect, dx: number, dy: number) {
-    const x = clamp(base.x + dx, 0, 1 - base.width);
-    const y = clamp(base.y + dy, 0, 1 - base.height);
-    this._crop = { ...base, x, y };
-  }
-
-  private resizeCropFrom(base: PcsCropRect, width: number, height: number) {
-    const ratio = this.currentRatio();
-    const W = this._naturalWidth;
-    const H = this._naturalHeight;
-    let w = clamp(width, 0.02, 1 - base.x);
-    let h = clamp(height, 0.02, 1 - base.y);
-
-    if (ratio !== null && W > 0 && H > 0) {
-      const fractionRatio = (ratio * H) / W;
-
-      h = w / fractionRatio;
-
-      if (h > 1 - base.y) {
-        h = 1 - base.y;
-        w = h * fractionRatio;
-      }
-
-      if (w > 1 - base.x) {
-        w = 1 - base.x;
-        h = w / fractionRatio;
-      }
-    }
-
-    this._crop = {
-      x: base.x,
-      y: base.y,
-      width: Math.max(0.01, Math.min(w, 1 - base.x)),
-      height: Math.max(0.01, Math.min(h, 1 - base.y)),
-    };
-  }
-
-  private handleSelectionPointerDown = (event: PointerEvent) => {
-    if (this.disabled || !this._ready) {
-      return;
-    }
-
-    if (event.button !== undefined && event.button !== 0) {
-      return;
-    }
-
-    const frame = this.frameEl;
-
-    if (!frame) {
-      return;
-    }
-
-    const rect = frame.getBoundingClientRect();
-
-    if (rect.width <= 0 || rect.height <= 0) {
-      return;
-    }
-
-    const target = event.target as HTMLElement | null;
-    const mode: DragState['mode'] = target?.dataset?.handle ? 'resize' : 'move';
-    event.preventDefault();
-    event.stopPropagation();
-    this._drag = {
-      mode,
-      pointerId: event.pointerId,
-      startX: event.clientX,
-      startY: event.clientY,
-      crop: { ...this._crop },
-      frameWidth: rect.width,
-      frameHeight: rect.height,
-    };
-
-    const selection = event.currentTarget as HTMLElement;
-
-    try {
-      selection.setPointerCapture?.(event.pointerId);
-    } catch {
-      // Pointer capture may be unavailable for synthetic events.
-    }
-
-    selection.focus?.({ preventScroll: true });
-  };
-
-  private handleSelectionPointerMove = (event: PointerEvent) => {
-    const drag = this._drag;
-
-    if (!drag || drag.pointerId !== event.pointerId || this.disabled) {
+    if (this.disabled || !image || !frame || event.button !== 0) {
       return;
     }
 
     event.preventDefault();
-    const dx = (event.clientX - drag.startX) / drag.frameWidth;
-    const dy = (event.clientY - drag.startY) / drag.frameHeight;
+    this.selection?.focus({ preventScroll: true });
 
-    if (drag.mode === 'move') {
-      this.moveCropFrom(drag.crop, dx, dy);
-    } else {
-      this.resizeCropFrom(drag.crop, drag.crop.width + dx, drag.crop.height + dy);
-    }
+    const { width, height } = frame.getBoundingClientRect();
+    const resizing = (event.target as Element).matches('.handle');
+    const initial = this.currentCrop;
+    let start: { x: number; y: number } | undefined;
+
+    drag(frame, {
+      initialEvent: event,
+      onMove: (x, y) => {
+        start ??= { x, y };
+
+        if (this.disabled || this.image !== image) {
+          return;
+        }
+
+        const dx = (x - start.x) / width;
+        const dy = (y - start.y) / height;
+        this.currentCrop = resizing ? resizeCrop(initial, dx, dy, this.ratio, image.ratio) : moveCrop(initial, dx, dy);
+      },
+    });
   };
 
-  private handleSelectionPointerUp = (event: PointerEvent) => {
-    const drag = this._drag;
+  private handleKeyDown = (event: KeyboardEvent) => {
+    const direction = KEY_STEPS[event.key];
 
-    if (!drag || drag.pointerId !== event.pointerId) {
-      return;
-    }
-
-    this._drag = undefined;
-
-    try {
-      const selection = this.selectionEl;
-
-      if (selection?.hasPointerCapture?.(event.pointerId)) {
-        selection.releasePointerCapture(event.pointerId);
-      }
-    } catch {
-      // Ignore capture release failures.
-    }
-  };
-
-  private handleSelectionKeyDown = (event: KeyboardEvent) => {
-    if (this.disabled || !this._ready) {
-      return;
-    }
-
-    const directions: Record<string, [number, number]> = {
-      ArrowLeft: [-1, 0],
-      ArrowRight: [1, 0],
-      ArrowUp: [0, -1],
-      ArrowDown: [0, 1],
-    };
-    const direction = directions[event.key];
-
-    if (!direction) {
+    if (this.disabled || !this.image || !direction) {
       return;
     }
 
     event.preventDefault();
     event.stopPropagation();
     const step = event.altKey ? 0.05 : 0.02;
-
-    if (event.shiftKey) {
-      this.resizeCropFrom(this._crop, this._crop.width + direction[0] * step, this._crop.height + direction[1] * step);
-    } else {
-      this.moveCropFrom(this._crop, direction[0] * step, direction[1] * step);
-    }
+    const [dx, dy] = direction.map(part => part * step);
+    this.currentCrop = event.shiftKey
+      ? resizeCrop(this.currentCrop, dx, dy, this.ratio, this.image.ratio)
+      : moveCrop(this.currentCrop, dx, dy);
   };
 
-  private selectPreset(value: number | null) {
-    if (this.disabled) {
-      return;
+  private handlePresetChange = (event: Event) => {
+    event.stopPropagation();
+    this.aspectRatio = parseRatio((event.target as WaRadioGroup).value);
+  };
+
+  private renderPresets(disabled: boolean) {
+    if (!this.aspectRatios?.length) {
+      return nothing;
     }
 
-    const ratio = value === null || !Number.isFinite(value) || value <= 0 ? 'free' : value;
-    this.aspectRatio = ratio;
-
-    if (this._ready) {
-      this._crop = fitToAspect(this._crop, this.currentRatio(), this._naturalWidth, this._naturalHeight);
-    }
-
-    this.requestUpdate();
-  }
-
-  private isPresetActive(value: number | null): boolean {
-    const ratio = this.currentRatio();
-
-    if (value === null) {
-      return ratio === null;
-    }
-
-    return ratio !== null && Math.abs(ratio - value) < 1e-6;
+    return html`
+      <wa-radio-group
+        part="presets"
+        class="wa-visually-hidden-label"
+        orientation="horizontal"
+        size="s"
+        .label=${this.localize.term('cropPreset')}
+        .value=${String(this.ratio ?? 'free')}
+        ?disabled=${disabled}
+        @input=${(event: Event) => event.stopPropagation()}
+        @change=${this.handlePresetChange}
+      >
+        ${this.aspectRatios.map(
+          ({ label, value }) =>
+            html`<wa-radio appearance="button" value=${String(parseRatio(value))}>${label}</wa-radio>`,
+        )}
+      </wa-radio-group>
+    `;
   }
 
   render() {
-    const presets = this.aspectRatios ?? [];
-    const crop = this._crop;
-    const disabled = this.disabled || !this._ready;
-    const selectionStyle = `inset-inline-start:${crop.x * 100}%;inset-block-start:${crop.y * 100}%;inline-size:${crop.width * 100}%;block-size:${crop.height * 100}%`;
+    const { x, y, width, height } = this.currentCrop;
+    const disabled = this.disabled || !this.image;
 
     return html`
       <div part="viewport" class="viewport">
-        ${this.file
+        ${this.file && !this.hasError
           ? html`
               <div class="frame">
                 ${keyed(
-                  this._objectUrl ?? this.file,
+                  this.objectUrl,
                   html`<img
                     class="image"
-                    src=${ifDefined(this._objectUrl)}
+                    src=${ifDefined(this.objectUrl)}
                     alt=${this.file.name}
                     draggable="false"
                     @load=${this.handleImageLoad}
                     @error=${this.handleImageError}
                   />`,
                 )}
-                ${this._ready
+                ${this.image
                   ? html`
                       <div
+                        part="selection"
                         class="selection"
                         tabindex=${this.disabled ? '-1' : '0'}
                         role="group"
-                        aria-label=${this.localize.term('cropPreset')}
+                        aria-label=${this.localize.term('cropSelection')}
                         aria-disabled=${this.disabled ? 'true' : 'false'}
-                        style=${selectionStyle}
-                        @pointerdown=${this.handleSelectionPointerDown}
-                        @pointermove=${this.handleSelectionPointerMove}
-                        @pointerup=${this.handleSelectionPointerUp}
-                        @pointercancel=${this.handleSelectionPointerUp}
-                        @keydown=${this.handleSelectionKeyDown}
+                        style=${styleMap({
+                          left: `${x * 100}%`,
+                          top: `${y * 100}%`,
+                          width: `${width * 100}%`,
+                          height: `${height * 100}%`,
+                        })}
+                        @pointerdown=${this.handlePointerDown}
+                        @keydown=${this.handleKeyDown}
                       >
-                        <span class="handle" data-handle="se" aria-hidden="true"></span>
+                        <span class="handle" aria-hidden="true"></span>
                       </div>
                     `
-                  : ''}
+                  : nothing}
               </div>
             `
-          : ''}
-        ${this._imageError ? html`<p class="note error" role="alert">${this.localize.term('imageInvalid')}</p>` : ''}
-        ${this._adapterUnavailable
-          ? html`<p class="note" role="status">${this.localize.term('cropperUnavailable')}</p>`
-          : ''}
+          : nothing}
+        ${this.hasError
+          ? html`<p part="error" class="error" role="alert">${this.localize.term('imageInvalid')}</p>`
+          : nothing}
       </div>
 
-      <div part="presets" class="presets" role="group" aria-label=${this.localize.term('cropPreset')}>
-        ${presets.map(
-          preset => html`
-            <button
-              type="button"
-              class="preset"
-              data-ratio=${preset.value === null ? 'free' : String(preset.value)}
-              aria-pressed=${this.isPresetActive(preset.value) ? 'true' : 'false'}
-              ?disabled=${this.disabled || !this._ready}
-              @click=${() => this.selectPreset(preset.value)}
-            >
-              ${preset.label}
-            </button>
-          `,
-        )}
-      </div>
+      ${this.renderPresets(disabled)}
 
       <div part="actions" class="actions">
         <slot name="actions"></slot>
-        <button type="button" data-action="reset" ?disabled=${disabled} @click=${() => this.reset()}>
+        <wa-button size="s" appearance="outlined" data-action="reset" ?disabled=${disabled} @click=${this.reset}>
           ${this.localize.term('cropReset')}
-        </button>
-        <button type="button" class="apply" data-action="apply" ?disabled=${disabled} @click=${() => this.apply()}>
-          ${this.localize.term('cropApply')}
-        </button>
-        <button type="button" data-action="cancel" @click=${() => this.cancel()}>
+        </wa-button>
+        <wa-button size="s" appearance="outlined" data-action="cancel" @click=${this.cancel}>
           ${this.localize.term('cropCancel')}
-        </button>
+        </wa-button>
+        <wa-button size="s" variant="brand" data-action="apply" ?disabled=${disabled} @click=${this.apply}>
+          ${this.localize.term('cropApply')}
+        </wa-button>
       </div>
     `;
   }

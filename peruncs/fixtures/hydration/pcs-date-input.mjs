@@ -32,7 +32,7 @@ export async function verify(page, { stage }) {
   assert.equal(await formValue(page), '2026-10-10', 'initial form value must be committed');
 
   if (stage === 'initial') {
-    await page.locator('#day [part~="toggle-button"]').click();
+    await page.locator('#day [part~="expand-button"]').click();
     await page.waitForFunction(() => window.__pcsEvents.show === 1, null, { timeout: 5000 });
     await page.waitForTimeout(50);
     const counts = await page.evaluate(() => ({ ...window.__pcsEvents }));
@@ -42,7 +42,7 @@ export async function verify(page, { stage }) {
     assert.equal(counts.change, 0, 'opening must not emit change');
     assert.equal(await formValue(page), '2026-10-10', 'form value must stay committed after opening');
   } else {
-    await page.locator('#day [part~="toggle-button"]').click();
+    await page.locator('#day [part~="expand-button"]').click();
     await page.waitForFunction(() => window.__pcsEvents.show === 1, null, { timeout: 5000 });
     await page.keyboard.press('Escape');
     await page.waitForFunction(() => window.__pcsEvents.hide === 1, null, { timeout: 5000 });

@@ -7,6 +7,7 @@ class FakeWorker {
   url: string | URL;
   options?: WorkerOptions;
   onmessage: ((event: MessageEvent) => void) | null = null;
+  onmessageerror: ((event: MessageEvent) => void) | null = null;
   onerror: ((event: ErrorEvent) => void) | null = null;
   messages: Record<string, unknown>[] = [];
   terminated = false;
@@ -33,9 +34,6 @@ class FakeWorker {
 }
 
 function replyWithPart(worker: FakeWorker, message: Record<string, unknown>, blob?: Blob, filename = 'out.webp') {
-  if (message.cancel) {
-    return;
-  }
   const mimeType = (message.options as { mimeType?: string } | undefined)?.mimeType || 'image/webp';
   const type = blob?.type || mimeType;
   worker.reply({
@@ -170,7 +168,7 @@ describe('createImagePrepare()', () => {
     expect(created[0].terminated).to.equal(true);
   });
 
-  it('sends one request per variant with its own options and keeps input order', async () => {
+  it('batches all variants into one worker request and keeps input order', async () => {
     let worker!: FakeWorker;
     const prepare = createImagePrepare({
       crop: { x: 0.1, y: 0.2, width: 0.5, height: 0.5 },
@@ -182,28 +180,40 @@ describe('createImagePrepare()', () => {
       createWorker: () => {
         worker = new FakeWorker('factory');
         worker.responder = (instance, message) => {
-          const options = message.options as { mimeType?: string; maxWidth?: number };
-          replyWithPart(
-            instance,
-            message,
-            new Blob([`${options.mimeType}-bytes`], { type: options.mimeType }),
-            `photo-${options.maxWidth}.${options.mimeType === 'image/jpeg' ? 'jpg' : 'webp'}`,
-          );
+          const jobs = message.jobs as Array<{
+            name: string;
+            options: { maxWidth?: number; mimeType?: string; quality?: number };
+          }>;
+          instance.reply({
+            id: message.id,
+            ok: true,
+            parts: jobs.map(job => {
+              const type = job.options.mimeType || 'image/webp';
+              return {
+                name: job.name,
+                width: 10,
+                height: 10,
+                part: {
+                  name: job.name,
+                  blob: new Blob([`${job.name}-bytes`], { type }),
+                  filename: `photo-${job.options.maxWidth}.${type === 'image/jpeg' ? 'jpg' : 'webp'}`,
+                  mimeType: type,
+                },
+              };
+            }),
+          });
         };
         return worker as unknown as Worker;
       },
     });
     const parts = await prepare(new File(['raw'], 'photo.png', { type: 'image/png' }), ctxFor());
 
-    expect(worker.messages).to.have.lengthOf(2);
-    expect(worker.messages[0].options).to.include({ maxWidth: 120, mimeType: 'image/webp', quality: 0.7 });
-    expect((worker.messages[0].options as { crop: unknown }).crop).to.deep.equal({
-      x: 0.1,
-      y: 0.2,
-      width: 0.5,
-      height: 0.5,
-    });
-    expect(worker.messages[1].options).to.include({ maxWidth: 900, mimeType: 'image/jpeg', quality: 0.9 });
+    expect(worker.messages).to.have.lengthOf(1);
+    const jobs = worker.messages[0].jobs as Array<{ name: string; options: Record<string, unknown> }>;
+    expect(jobs.map(job => job.name)).to.deep.equal(['thumb', 'hero']);
+    expect(jobs[0].options).to.include({ maxWidth: 120, mimeType: 'image/webp', quality: 0.7 });
+    expect(jobs[0].options.crop).to.deep.equal({ x: 0.1, y: 0.2, width: 0.5, height: 0.5 });
+    expect(jobs[1].options).to.include({ maxWidth: 900, mimeType: 'image/jpeg', quality: 0.9 });
     expect(parts.map(part => part.name)).to.deep.equal(['thumb', 'hero']);
     expect(parts.map(part => part.filename)).to.deep.equal(['photo-120.webp', 'photo-900.jpg']);
     expect(parts[1].blob.type).to.equal('image/jpeg');
@@ -239,7 +249,7 @@ describe('createImagePrepare()', () => {
     expect((worker.messages[0].options as { crop?: unknown }).crop).to.equal(undefined);
   });
 
-  it('aborts a pending job, posts a cancel message and terminates the worker', async () => {
+  it('aborts a pending job and terminates the worker without a message that could fail', async () => {
     const controller = new AbortController();
     let worker!: FakeWorker;
     const prepare = createImagePrepare({
@@ -252,6 +262,9 @@ describe('createImagePrepare()', () => {
     const promise = prepare(new File(['raw'], 'photo.png', { type: 'image/png' }), ctxFor('item-1', controller.signal));
 
     await waitUntil(() => worker?.messages.length === 1);
+    worker.postMessage = () => {
+      throw new Error('This worker is closed');
+    };
     controller.abort();
 
     let error: unknown;
@@ -263,7 +276,6 @@ describe('createImagePrepare()', () => {
 
     expect(error).to.be.instanceOf(DOMException);
     expect((error as Error).name).to.equal('AbortError');
-    expect(worker.messages.some(message => message.cancel === true)).to.equal(true);
     expect(worker.terminated).to.equal(true);
 
     // Late replies after abort are ignored.
@@ -348,7 +360,7 @@ describe('createImagePrepare()', () => {
     const file = await tinyImageFile();
     const prepare = createImagePrepare({
       maxWidth: 12,
-      mainThreadLimitBytes: 1,
+      mainThreadLimits: { fileBytes: 1 },
       createWorker: () => {
         throw new Error('CSP blocks workers');
       },
@@ -424,7 +436,7 @@ describe('createImagePrepare()', () => {
     expect(parts[0].filename).to.equal('photo.webp');
   });
 
-  it('uses a host AVIF encoder adapter after the worker output', async () => {
+  it('uses a host AVIF encoder adapter with a lossless PNG intermediate', async () => {
     let worker!: FakeWorker;
     const encoder = sinon.stub().resolves(new Blob(['avif-bytes'], { type: 'image/avif' }));
     const prepare = createImagePrepare({
@@ -433,17 +445,42 @@ describe('createImagePrepare()', () => {
       avif: { encoder },
       createWorker: () => {
         worker = new FakeWorker('factory');
-        worker.responder = (instance, message) => replyWithPart(instance, message, undefined, 'photo.webp');
+        worker.responder = (instance, message) => replyWithPart(instance, message, undefined, 'photo.png');
         return worker as unknown as Worker;
       },
     });
     const parts = await prepare(new File(['raw'], 'photo.png', { type: 'image/png' }), ctxFor());
 
-    expect((worker.messages[0].options as { mimeType?: string }).mimeType).to.equal('image/webp');
+    expect((worker.messages[0].options as { mimeType?: string }).mimeType).to.equal('image/png');
     expect(encoder.calledOnce).to.equal(true);
+    expect((encoder.firstCall.args[0] as Blob).type).to.equal('image/png');
     expect(encoder.firstCall.args[1]).to.include({ quality: 0.85 });
     expect(parts[0].blob.type).to.equal('image/avif');
     expect(parts[0].filename).to.equal('photo.avif');
+  });
+
+  it('rejects an AVIF encoder result with the wrong type or no bytes', async () => {
+    for (const encoded of [new Blob(['bytes'], { type: 'image/webp' }), new Blob([], { type: 'image/avif' })]) {
+      const prepare = createImagePrepare({
+        maxWidth: 100,
+        mimeType: 'image/avif',
+        avif: { encoder: async () => encoded },
+        createWorker: () => {
+          const worker = new FakeWorker('factory');
+          worker.responder = (instance, message) => replyWithPart(instance, message);
+          return worker as unknown as Worker;
+        },
+      });
+      let error: unknown;
+
+      try {
+        await prepare(new File(['raw'], 'photo.png', { type: 'image/png' }), ctxFor());
+      } catch (caught) {
+        error = caught;
+      }
+
+      expect(error).to.be.instanceOf(PcsImagePrepareError);
+    }
   });
 
   it('rejects an adapter response that is not a blob', async () => {
@@ -466,6 +503,222 @@ describe('createImagePrepare()', () => {
     }
 
     expect(error).to.be.instanceOf(PcsImagePrepareError);
+  });
+
+  it('crops and resizes on the main thread and closes the decoded bitmap', async () => {
+    const file = await tinyImageFile();
+    window.Worker = class {
+      constructor() {
+        throw new Error('workers are unavailable in this test');
+      }
+    } as unknown as typeof Worker;
+    const original = window.createImageBitmap.bind(window);
+    let closed = 0;
+    sinon.stub(window, 'createImageBitmap').callsFake(async (...args: Parameters<typeof createImageBitmap>) => {
+      const bitmap = await original(...args);
+      const close = bitmap.close.bind(bitmap);
+      bitmap.close = () => {
+        closed += 1;
+        close();
+      };
+      return bitmap;
+    });
+    const prepare = createImagePrepare({
+      crop: { x: 0.5, y: 0.5, width: 0.5, height: 0.5 },
+      width: 6,
+      mimeType: 'image/png',
+    });
+    const parts = await prepare(file, ctxFor());
+
+    expect(parts[0].filename).to.equal('tiny.png');
+    expect(parts[0].blob.type).to.equal('image/png');
+    const output = await original(parts[0].blob);
+    try {
+      expect(output.width).to.equal(6);
+      expect(output.height).to.equal(3);
+    } finally {
+      output.close();
+    }
+    expect(closed).to.equal(1);
+  });
+
+  it('decodes once on the main thread for multiple variants', async () => {
+    const file = await tinyImageFile();
+    window.Worker = class {
+      constructor() {
+        throw new Error('workers are unavailable in this test');
+      }
+    } as unknown as typeof Worker;
+    const original = window.createImageBitmap.bind(window);
+    let decoded = 0;
+    sinon.stub(window, 'createImageBitmap').callsFake(async (...args: Parameters<typeof createImageBitmap>) => {
+      decoded += 1;
+      return original(...args);
+    });
+    const prepare = createImagePrepare({
+      mimeType: 'image/png',
+      variants: [
+        { name: 'small', width: 6, mimeType: 'image/png' },
+        { name: 'tiny', width: 3, mimeType: 'image/png' },
+      ],
+    });
+    const parts = await prepare(file, ctxFor());
+
+    expect(decoded).to.equal(1);
+    expect(parts.map(part => part.name)).to.deep.equal(['small', 'tiny']);
+    expect(parts[0].blob.type).to.equal('image/png');
+  });
+
+  it('runs the real module worker and returns resized variant dimensions', async function () {
+    this.timeout(8000);
+    const file = await tinyImageFile();
+    const prepare = createImagePrepare({
+      workerUrl: new URL('./pcs-image-worker.ts', import.meta.url).href,
+      mimeType: 'image/png',
+      variants: [
+        { name: 'small', width: 6, mimeType: 'image/png' },
+        { name: 'large', maxWidth: 12, mimeType: 'image/png' },
+      ],
+    });
+    const parts = await prepare(file, ctxFor());
+
+    expect(parts.map(part => part.name)).to.deep.equal(['small', 'large']);
+    expect(parts[0].filename).to.equal('tiny.png');
+    expect(parts[0].blob.type).to.equal('image/png');
+    const small = await createImageBitmap(parts[0].blob);
+    const large = await createImageBitmap(parts[1].blob);
+    try {
+      expect(small.width).to.equal(6);
+      expect(small.height).to.equal(3);
+      expect(large.width).to.equal(12);
+      expect(large.height).to.equal(6);
+    } finally {
+      small.close();
+      large.close();
+    }
+  });
+
+  it('terminates a worker that never answers and falls back to the main thread', async () => {
+    const file = await tinyImageFile();
+    let worker!: FakeWorker;
+    const prepare = createImagePrepare({
+      maxWidth: 12,
+      workerTimeout: 20,
+      createWorker: () => {
+        worker = new FakeWorker('factory');
+        worker.responder = (instance, message) => instance.reply({ id: `not-${String(message.id)}`, ok: true });
+        return worker as unknown as Worker;
+      },
+    });
+    const parts = await prepare(file, ctxFor());
+
+    expect(worker.terminated).to.equal(true);
+    expect(parts[0].blob.size).to.be.greaterThan(0);
+  });
+
+  it('falls back when a worker reply cannot be deserialized or the factory returns no worker', async () => {
+    const file = await tinyImageFile();
+    const unreadable = () => {
+      const worker = new FakeWorker('factory');
+      worker.responder = instance => instance.onmessageerror?.(new MessageEvent('messageerror'));
+      return worker as unknown as Worker;
+    };
+
+    for (const createWorker of [unreadable, () => undefined as unknown as Worker]) {
+      const parts = await createImagePrepare({ maxWidth: 12, createWorker })(file, ctxFor());
+      expect(parts[0].blob.size).to.be.greaterThan(0);
+    }
+  });
+
+  it('refuses incomplete worker replies at once and falls back to the main thread', async () => {
+    const file = await tinyImageFile();
+    const image = new Blob(['x'], { type: 'image/webp' });
+    const entry = (name: string, part: object = {}) => ({
+      name,
+      part: { name, blob: image, filename: 'x.webp', ...part },
+    });
+    const replies = [
+      undefined,
+      'parts',
+      { length: 2 },
+      [entry('small')],
+      [entry('small'), null],
+      [entry('large'), entry('small')],
+      [entry('small'), entry('large', { name: '' })],
+      [entry('small'), entry('large', { filename: undefined })],
+      [entry('small'), entry('large', { blob: 'x' })],
+    ];
+
+    for (const [index, parts] of replies.entries()) {
+      const prepare = createImagePrepare({
+        variants: [
+          { name: 'small', width: 6 },
+          { name: 'large', width: 12 },
+        ],
+        workerTimeout: 0,
+        createWorker: () => {
+          const worker = new FakeWorker('factory');
+          worker.responder = (instance, { id }) => instance.reply({ id, ok: true, parts });
+          return worker as unknown as Worker;
+        },
+      });
+      const prepared = await prepare(file, ctxFor());
+      expect(
+        prepared.map(part => part.name),
+        `reply ${index}`,
+      ).to.deep.equal(['small', 'large']);
+      expect(prepared[0].filename, `reply ${index}`).to.match(/^tiny\./);
+    }
+  });
+
+  it('rejects a small file with a very large decoded size before decoding it', async () => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 4000;
+    canvas.height = 4000;
+    canvas.getContext('2d')!.fillRect(0, 0, 4000, 4000);
+    const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/png'));
+    const file = new File([blob!], 'bomb.png', { type: 'image/png' });
+    expect(file.size).to.be.lessThan(1024 * 1024);
+    const decode = sinon.spy(window, 'createImageBitmap');
+    let error: unknown;
+
+    try {
+      await createImagePrepare({ maxWidth: 12, mainThreadLimits: { sourcePixels: 1_000_000 } })(file, ctxFor());
+    } catch (caught) {
+      error = caught;
+    }
+
+    expect(error).to.be.instanceOf(PcsImagePrepareError);
+    expect((error as Error).message).to.include('source image is 4000x4000');
+    expect(decode.called).to.equal(false);
+  });
+
+  it('leaves the message handler of a consumer worker in place when it is imported there', async () => {
+    const source = new URL('./pcs-image-prepare.ts', import.meta.url).href;
+    const code = `
+      const own = event => postMessage('own:' + event.data);
+      self.onmessage = own;
+      import(${JSON.stringify(source)}).then(
+        module => postMessage(typeof module.createImagePrepare + ':' + (self.onmessage === own)),
+        error => postMessage('failed: ' + error.message),
+      );
+    `;
+    const url = URL.createObjectURL(new Blob([code], { type: 'text/javascript' }));
+    const worker = new Worker(url, { type: 'module' });
+    const next = () =>
+      new Promise(resolve => {
+        worker.onmessage = event => resolve(event.data);
+      });
+
+    try {
+      expect(await next()).to.equal('function:true');
+      const reply = next();
+      worker.postMessage('ping');
+      expect(await reply).to.equal('own:ping');
+    } finally {
+      worker.terminate();
+      URL.revokeObjectURL(url);
+    }
   });
 
   it('checks the upload context abort signal before doing work', async () => {

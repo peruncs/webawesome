@@ -45,6 +45,7 @@ The user is choosing one value from a set of options.
 | A time of day                                    | `<wa-time-input>`                                                                  |
 
 **`<wa-dropdown>` is not for picking a value.** `<wa-dropdown>` is for a **menu of actions** (think: a
+"More…" button that opens a list of commands). For picking a value from a list, use `<wa-select>` (or
 `<wa-pcs-combobox>` when you need typeahead or free-text filtering). This is the single most common confusion in
 the catalog.
 
@@ -227,8 +228,6 @@ accessible.
 
 ---
 
----
-
 ## PerunCS additions
 
 The PerunCS fork adds seven `wa-pcs-*` elements. Each is documented on the fork Pages site:
@@ -242,7 +241,7 @@ https://peruncs.github.io/webawesome/
 | Form-associated file selection with validation and a drop target | `<wa-pcs-file-input multiple accept="image/*" max-files="5">` |
 | Upload queue with progress, retry and cancel | `<wa-pcs-file-upload action="/upload" auto concurrency="2">` |
 | Crop an image before upload | `<wa-pcs-image-cropper aspect-ratio="1">` |
-| Responsive table with cards on narrow screens, selection and sort intent | `<wa-pcs-data-grid size="m" density="compact" zebra>` |
+| Responsive table with cards on narrow screens, selection and sort intent | `<wa-pcs-data-grid selectable density="compact" zebra>` |
 
 **PerunCS vs. Core.** Use a Core element when it covers the job. Choose a `wa-pcs-*` element when you need
 searchable options with custom values or creation (`<wa-pcs-combobox>`), date ranges with presets or localized

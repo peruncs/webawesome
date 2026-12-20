@@ -1,3 +1,8 @@
+# Builds the release candidate once, and tests the fork and that candidate. Pull requests, `main` and releases run the
+# same jobs, so a release ships only what this workflow has seen.
+#
+# Of Core's own tests only a few run here. `check-diff.mjs` proves that the Core sources are unchanged, and the `package`
+# job compares the built Core modules with a pristine Core build. The whole Core suite runs by hand for an upstream upgrade.
 name: PerunCS verify
 
 on:
@@ -5,84 +10,26 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
-    inputs:
-      full:
-        description: Run the full verification tier
-        type: boolean
-        default: true
   workflow_call:
-    inputs:
-      full:
-        description: Run the full verification tier
-        type: boolean
-        default: true
     outputs:
-      stageArtifactId:
-        description: Verified staged release artifact ID
-        value: ${{ jobs.build.outputs.stageArtifactId }}
-      stageDigest:
-        description: Verified staged release artifact digest
-        value: ${{ jobs.build.outputs.stageDigest }}
-      pagesArtifactId:
-        description: Verified Pages preview artifact ID
-        value: ${{ jobs.build.outputs.pagesArtifactId }}
-      pagesDigest:
-        description: Verified Pages preview artifact digest
-        value: ${{ jobs.build.outputs.pagesDigest }}
+      candidateSha256:
+        description: Verified candidate tarball SHA-256
+        value: ${{ jobs.build.outputs.candidateSha256 }}
 
 permissions:
   contents: read
 
 concurrency:
   group: peruncs-verify-${{ github.ref }}-${{ github.event_name }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  checks:
-    name: Diff, config, unit tests and discovery
-    runs-on: ubuntu-latest
-    outputs:
-      groups: ${{ steps.discover.outputs.groups }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 26.x
-      - name: Install locked dependencies
-        run: npm ci --include=dev
-      - name: Check lockfile discipline
-        run: git diff --exit-code HEAD -- package-lock.json
-      - name: Check committed fork diff
-        run: node peruncs/scripts/check-diff.mjs
-      - name: Run fork script unit tests
-        run: node --test peruncs/scripts/*.test.mjs
-      - name: Check formatting
-        working-directory: packages/webawesome
-        run: npm run prettier
-      - name: Check CSS parts
-        working-directory: packages/webawesome
-        run: npm run test:parts
-      - name: Discover WTR groups
-        id: discover
-        run: |
-          set -euo pipefail
-          JSON="$(node peruncs/scripts/wtr-discovery.mjs --json)"
-          echo "$JSON" | grep -q '"errors": \[\]'
-          GROUPS="$(node -e 'const data = JSON.parse(process.argv[1]); if (!Array.isArray(data.groups) || data.groups.length === 0) process.exit(1); console.log(JSON.stringify(data.groups));' "$JSON")"
-          echo "groups=$GROUPS" >> "$GITHUB_OUTPUT"
-          echo "Selected WTR groups: $GROUPS"
-
   build:
-    name: Build, verify, stage and preview Pages
-    needs: checks
+    name: Check, build and pack
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     outputs:
-      stageArtifactId: ${{ steps.upload-stage.outputs.artifact-id }}
-      stageDigest: ${{ steps.upload-stage.outputs.artifact-digest }}
-      pagesArtifactId: ${{ steps.upload-pages.outputs.artifact-id }}
-      pagesDigest: ${{ steps.upload-pages.outputs.artifact-digest }}
+      candidateSha256: ${{ steps.pack.outputs.sha256 }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -90,209 +37,162 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 26.x
+          cache: npm
       - name: Install locked dependencies
         run: npm ci --include=dev
-      - name: Apply temporary release package identity before generators
+      - name: Check that only fork files changed
+        run: node peruncs/scripts/check-diff.mjs
+      - name: Test the release scripts
+        run: node --test peruncs/scripts/*.test.mjs
+      - name: Check formatting, spelling, CSS parts and anatomy
+        working-directory: packages/webawesome
+        run: |
+          npm run prettier
+          npx cspell "src/{components/pcs-*,internal/pcs}/**/*.ts" "src/{utilities,events}/pcs-*.ts" --no-progress --config="../../cspell.json"
+          npm run test:parts
+          npm run test:anatomy
+      - name: Set the package identity that the generators read
         run: node peruncs/scripts/apply-build-identity.mjs
-      - name: Build fork
+      - name: Build
         run: npm run build
-      - name: Check lockfile discipline
-        run: git diff --exit-code HEAD -- package-lock.json
-      - name: Verify build outputs
+      - name: Check the build outputs
         run: node peruncs/scripts/verify-build.mjs
-      - name: Stage release with temporary fork identity
-        run: node peruncs/scripts/stage-release.mjs --out "$RUNNER_TEMP/pcs-stage"
-      - name: Build Pages preview
-        run: node peruncs/scripts/build-pages.mjs --staged "$RUNNER_TEMP/pcs-stage" --out "$RUNNER_TEMP/pages-site"
-      - name: Check staged release and Pages routes
-        run: node peruncs/scripts/stage-release.mjs --check --out "$RUNNER_TEMP/pcs-stage" --pages-dir "$RUNNER_TEMP/pages-site"
-      - name: Upload verified stage artifact
-        id: upload-stage
-        uses: actions/upload-artifact@v4
+      - name: Stage the package
+        run: node peruncs/scripts/stage-release.mjs --out "$RUNNER_TEMP/stage"
+      - name: Pack the candidate
+        id: pack
+        run: node peruncs/scripts/release-artifacts.mjs pack --stage "$RUNNER_TEMP/stage" --out "$RUNNER_TEMP/candidate"
+      - name: Build the documentation site
+        run: node peruncs/scripts/build-pages.mjs --staged "$RUNNER_TEMP/stage" --out "$RUNNER_TEMP/pages-site"
+      - name: Check the staged package and the site
+        run: node peruncs/scripts/stage-release.mjs --check --out "$RUNNER_TEMP/stage" --pages-dir "$RUNNER_TEMP/pages-site"
+      - uses: actions/upload-artifact@v4
         with:
-          name: verified-stage
-          path: ${{ runner.temp }}/pcs-stage
+          name: verified-candidate
+          path: ${{ runner.temp }}/candidate
           if-no-files-found: error
-      - name: Upload verified Pages preview
-        id: upload-pages
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
           name: pages-preview
           path: ${{ runner.temp }}/pages-site
           if-no-files-found: error
-      - name: Archive built dist trees for test jobs
+      - name: Archive the build for the tests
         run: tar -C packages/webawesome -czf "$RUNNER_TEMP/wa-dist.tgz" dist dist-cdn
-      - name: Upload built dist trees
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
           name: built-dist
           path: ${{ runner.temp }}/wa-dist.tgz
           if-no-files-found: error
 
-  wtr:
-    name: WTR ${{ matrix.group }} (CSR + SSR)
-    needs: [checks, build]
+  test:
+    name: Component tests (${{ matrix.browser }})
+    needs: build
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        group: ${{ fromJSON(needs.checks.outputs.groups) }}
+        browser: [chromium, firefox, webkit]
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: 26.x
+          cache: npm
       - name: Install locked dependencies
         run: npm ci --include=dev
-      - name: Download built dist trees
-        uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v4
         with:
           name: built-dist
           path: ${{ runner.temp }}
-      - name: Extract built dist trees
+      - name: Extract the build
         run: tar -C packages/webawesome -xzf "$RUNNER_TEMP/wa-dist.tgz"
-      - name: Install Playwright Chromium and Firefox
+      - name: Install the browser
         working-directory: packages/webawesome
-        run: npx playwright install --with-deps chromium firefox
-      - name: Run CSR tests
+        run: npx playwright install --with-deps ${{ matrix.browser }}
+      - name: Run the client and server rendering tests
         working-directory: packages/webawesome
         env:
-          CI: 'true'
-          CSR_ONLY: 'true'
-        run: npx web-test-runner --group "${{ matrix.group }}"
-      - name: Run SSR tests
+          BROWSERS: ${{ matrix.browser }}
+        run: npx web-test-runner --config ../../peruncs/scripts/wtr.config.mjs
+      - name: Run the tests of the Core parts that the fork builds on
+        if: matrix.browser == 'chromium'
         working-directory: packages/webawesome
         env:
-          CI: 'true'
-          SSR_ONLY: 'true'
-        run: npx web-test-runner --group "${{ matrix.group }}"
+          TESTS: core
+        run: npx web-test-runner --config ../../peruncs/scripts/wtr.config.mjs
 
-  hydration:
-    name: Standalone hydration (Chromium)
+  package:
+    name: Packed candidate in a clean project
     needs: build
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: 26.x
+          cache: npm
       - name: Install locked dependencies
         run: npm ci --include=dev
-      - name: Download built dist trees
-        uses: actions/download-artifact@v4
-        with:
-          name: built-dist
-          path: ${{ runner.temp }}
-      - name: Extract built dist trees
-        run: tar -C packages/webawesome -xzf "$RUNNER_TEMP/wa-dist.tgz"
-      - name: Install Playwright Chromium
-        working-directory: packages/webawesome
-        run: npx playwright install --with-deps chromium
-      - name: Run standalone hydration fixtures
-        run: node peruncs/scripts/check-hydration.mjs
-
-  full:
-    name: Full upstream and package regression tier
-    if: ${{ github.event_name == 'workflow_call' || github.event_name == 'workflow_dispatch' || inputs.full == true }}
-    needs: build
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 26.x
-      - name: Install locked dependencies
-        run: npm ci --include=dev
-      - name: Download built dist trees
-        uses: actions/download-artifact@v4
-        with:
-          name: built-dist
-          path: ${{ runner.temp }}
-      - name: Extract built dist trees
-        run: tar -C packages/webawesome -xzf "$RUNNER_TEMP/wa-dist.tgz"
-      - name: Install Playwright Chromium, Firefox and WebKit
+      - name: Install the browsers
         working-directory: packages/webawesome
         run: npx playwright install --with-deps chromium firefox webkit
-      - name: Run full client and server test suites with WebKit
-        working-directory: packages/webawesome
-        env:
-          CI: 'false'
-        run: |
-          npm run test:client
-          npm run test:server
-      - name: Run anatomy and spellcheck fork files
-        working-directory: packages/webawesome
-        run: |
-          npm run test:anatomy
-          npx cspell "src/components/pcs-*/**/*.{js,ts,json,html,css,md}" "src/internal/pcs/**/*.{js,ts,json,html,css,md}" "src/utilities/pcs-*.{js,ts,json,html,css,md}" "src/events/pcs-*.{js,ts,json,html,css,md}" --no-progress --config="../../cspell.json"
-      - name: Run standalone hydration on all three engines
-        run: node peruncs/scripts/check-hydration.mjs --all-browsers
-      - name: Run grid cascade checks in all documented shells
-        run: node peruncs/scripts/check-grid-cascade.mjs --json
-      - name: Run public consumer upload fixture
-        run: node peruncs/scripts/check-public-consumer.mjs --json
-      - name: Upstream dev-server hydration in a separate checkout
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified-candidate
+          path: ${{ runner.temp }}/candidate
+      - name: Install the candidate in an empty project
         run: |
           set -euo pipefail
-          git clone --depth 1 --branch v3.16.0 https://github.com/shoelace-style/webawesome.git "$RUNNER_TEMP/upstream-webawesome"
-          cd "$RUNNER_TEMP/upstream-webawesome"
-          npm ci --include=dev
-          cd packages/webawesome
-          trap 'if [ -f "$RUNNER_TEMP/upstream-dev.pid" ]; then kill "$(cat "$RUNNER_TEMP/upstream-dev.pid")" 2>/dev/null || true; fi' EXIT
-          npm start > "$RUNNER_TEMP/upstream-dev.log" 2>&1 &
-          echo $! > "$RUNNER_TEMP/upstream-dev.pid"
-          for _ in $(seq 1 120); do
-            if curl -sf http://127.0.0.1:4000/ > /dev/null; then break; fi
-            sleep 2
-          done
-          npm run test:hydration
-      - name: Build pristine Core baseline in a separate checkout
-        run: |
-          set -euo pipefail
-          git clone --depth 1 --branch v3.16.0 https://github.com/shoelace-style/webawesome.git "$RUNNER_TEMP/core-baseline"
-          cd "$RUNNER_TEMP/core-baseline"
-          npm ci --include=dev
-          npm run build
-      - name: Compare Core-only page and PCS lazy loading
-        run: node peruncs/scripts/compare-core.mjs --core-dir "$RUNNER_TEMP/core-baseline/packages/webawesome"
-      - name: Pack candidate tarball
-        run: |
-          set -euo pipefail
-          node peruncs/scripts/stage-release.mjs --out "$RUNNER_TEMP/pcs-stage"
-          npm pack "$RUNNER_TEMP/pcs-stage" --pack-destination "$RUNNER_TEMP"
-      - name: Check extracted tarball metadata
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/extracted"
-          tar -C "$RUNNER_TEMP/extracted" -xzf "$RUNNER_TEMP"/peruncs-webawesome-*.tgz
-          node peruncs/scripts/stage-release.mjs --check --out "$RUNNER_TEMP/extracted/package"
-      - name: Install and check packed tarball in a clean consumer
-        run: |
-          set -euo pipefail
+          node peruncs/scripts/release-artifacts.mjs check --candidate "$RUNNER_TEMP/candidate/candidate.tgz" \
+            --sha256 "${{ needs.build.outputs.candidateSha256 }}"
           mkdir -p "$RUNNER_TEMP/consumer"
           cd "$RUNNER_TEMP/consumer"
           npm init -y > /dev/null
-          npm install "$RUNNER_TEMP"/peruncs-webawesome-*.tgz
-          node --input-type=module -e '
-            import { renderString } from "@peruncs/webawesome/dist/ssr/render-string.js";
-            import "@peruncs/webawesome/dist/ssr/all.js";
-            const html = renderString("<wa-pcs-combobox label=\"Probe\"><option value=\"a\">A</option></wa-pcs-combobox>");
-            if (!html.includes("shadowrootmode") || !html.includes("wa-pcs-combobox")) throw new Error("packed SSR probe failed");
-            const upload = await import("@peruncs/webawesome/dist/utilities/pcs-upload.js");
-            const error = new upload.PcsUploadError("http", { status: 403, retryAfterMs: 500 });
-            if (!(error instanceof upload.PcsUploadError) || error.code !== "http" || error.status !== 403) throw new Error("packed upload error probe failed");
-            const pickerModule = await import("@peruncs/webawesome/dist/components/pcs-file-input/pcs-file-input.js");
-            if (!pickerModule.default) throw new Error("packed picker probe failed");
-          '
-          node "$GITHUB_WORKSPACE/peruncs/scripts/verify-build.mjs" \
-            --package-dir "$RUNNER_TEMP/consumer/node_modules/@peruncs/webawesome" \
-            --repo-root "$GITHUB_WORKSPACE"
-          node "$GITHUB_WORKSPACE/peruncs/scripts/check-hydration.mjs" \
-            --package-dir "$RUNNER_TEMP/consumer/node_modules/@peruncs/webawesome" \
-            --fixtures-dir "$GITHUB_WORKSPACE/peruncs/fixtures/hydration"
+          npm install "$RUNNER_TEMP/candidate/candidate.tgz" @types/react
+          echo "PACKAGE=$RUNNER_TEMP/consumer/node_modules/@peruncs/webawesome" >> "$GITHUB_ENV"
+      - name: Check the package contents
+        run: |
+          node peruncs/scripts/stage-release.mjs --check --out "$PACKAGE"
+          node peruncs/scripts/verify-build.mjs --package-dir "$PACKAGE" --repo-root "$GITHUB_WORKSPACE"
+      - name: Check the types in a TypeScript project
+        run: node peruncs/scripts/check-consumer-types.mjs --consumer-dir "$RUNNER_TEMP/consumer"
+      - name: Check server rendering and hydration
+        run: node peruncs/scripts/check-hydration.mjs --all-browsers --package-dir "$PACKAGE" --fixtures-dir peruncs/fixtures/hydration
+      - name: Check the autoloader, the grid styles and uploads
+        run: |
+          node peruncs/scripts/smoke-cdn.mjs --local-dir "$PACKAGE/dist-cdn"
+          node peruncs/scripts/check-grid-cascade.mjs --dist-dir "$PACKAGE/dist-cdn" --json
+          node peruncs/scripts/check-public-consumer.mjs --dist-dir "$PACKAGE/dist-cdn" --json
+      - uses: actions/download-artifact@v4
+        with:
+          name: pages-preview
+          path: ${{ runner.temp }}/pages-site
+      - name: Check the documentation site and its examples
+        run: node peruncs/scripts/check-pages.mjs --pages-dir "$RUNNER_TEMP/pages-site" --dist-dir "$PACKAGE/dist-cdn"
+      - name: Resolve the upstream baseline
+        id: upstream
+        run: node peruncs/scripts/release-config.mjs --github-output
+      - name: Build pristine Core
+        env:
+          UPSTREAM_TAG: ${{ steps.upstream.outputs.upstreamTag }}
+          UPSTREAM_SHA: ${{ steps.upstream.outputs.upstreamSha }}
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch "$UPSTREAM_TAG" https://github.com/shoelace-style/webawesome.git "$RUNNER_TEMP/upstream"
+          cd "$RUNNER_TEMP/upstream"
+          if [ "$(git rev-parse HEAD)" != "$UPSTREAM_SHA" ]; then
+            echo "$UPSTREAM_TAG is not $UPSTREAM_SHA" >&2
+            exit 1
+          fi
+          npm ci --include=dev
+          npm run build --workspace packages/webawesome
+      - name: Check that Core pages load the same code as pristine Core
+        # The unpacked archive has no node_modules, so both builds are bundled with the same locked dependencies.
+        run: |
+          set -euo pipefail
+          CORE="$RUNNER_TEMP/upstream/packages/webawesome"
+          tar -C "$RUNNER_TEMP" -xzf "$RUNNER_TEMP/candidate/candidate.tgz"
+          node peruncs/scripts/compare-cdn.mjs --core-dir "$CORE/dist-cdn" --fork-dir "$RUNNER_TEMP/package/dist-cdn"
+          node peruncs/scripts/compare-core.mjs --core-dir "$CORE/dist" --fork-dir "$RUNNER_TEMP/package/dist"

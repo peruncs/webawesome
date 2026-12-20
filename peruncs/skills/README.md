@@ -14,9 +14,10 @@ release and validates the result with `--check`.
 - `README.md` — this file. Its two reference sections list the exact top-level entries expected in each staged
   `references/` directory; `stage-release.mjs --check` fails when the trees drift.
 
-`{{version}}` in the templates is replaced with the release version (`<major>.<minor>.<patch>-pcs.<revision>`) during
-staging. No other `{{...}}` placeholders may remain. Core component references, utilities, tokens and design references
-come from the upstream build output; only `choosing-components.md` and the two `SKILL.md` files are fork-owned.
+Placeholders such as `{{version}}`, `{{upstreamTag}}` and `{{cdnRoot}}` in the two templates are filled from
+`peruncs/release.json` during staging. An unknown placeholder or a release version written by hand stops the staging.
+Core component references, utilities, tokens and design references come from the upstream build output; only
+`choosing-components.md` and the two `SKILL.md` files are fork-owned.
 
 ## Expected staged references trees
 

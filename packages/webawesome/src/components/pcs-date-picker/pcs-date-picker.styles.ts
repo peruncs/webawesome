@@ -19,16 +19,8 @@ export default css`
     min-inline-size: 0;
   }
 
-  .live {
-    position: absolute;
-    inline-size: 1px;
-    block-size: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-    white-space: nowrap;
-  }
-
-  button {
+  button,
+  .cell {
     font: inherit;
     color: inherit;
     background: transparent;
@@ -68,7 +60,7 @@ export default css`
     border-radius: var(--wa-border-radius-circle, 50%);
 
     @media (hover: hover) {
-      &:hover:not(:disabled, [aria-disabled='true']) {
+      &:hover:not(:disabled) {
         background: var(--wa-color-neutral-fill-normal);
       }
     }
@@ -90,7 +82,6 @@ export default css`
     }
 
     .caret {
-      display: inline-flex;
       font-size: 0.8em;
       color: var(--wa-color-text-quiet);
       transition: rotate var(--wa-transition-fast);
@@ -104,9 +95,9 @@ export default css`
 
   .days {
     display: grid;
-    grid-template-columns: repeat(var(--pcs-months, 1), auto);
+    grid-auto-flow: column;
     gap: var(--wa-space-l);
-    justify-content: center;
+    justify-content: safe center;
   }
 
   .month {
@@ -124,10 +115,14 @@ export default css`
   .weekday {
     display: grid;
     place-items: center;
+    min-inline-size: 0;
     block-size: 2em;
+    overflow: hidden;
     font-size: var(--wa-font-size-smaller);
     font-weight: var(--wa-font-weight-semibold);
     color: var(--wa-color-text-quiet);
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .placeholder {
@@ -139,31 +134,11 @@ export default css`
     position: relative;
     display: grid;
     place-items: center;
-    font: inherit;
     font-variant-numeric: tabular-nums;
-    color: inherit;
-    background: transparent;
-    border: 0;
-    border-radius: var(--pcs-radius);
-    cursor: pointer;
     user-select: none;
-    transition:
-      background-color var(--wa-transition-fast),
-      color var(--wa-transition-fast);
-
-    &:focus-visible {
-      outline: var(--wa-focus-ring);
-      outline-offset: calc(var(--wa-focus-ring-offset) * -1);
-    }
-
-    &[aria-disabled='true'],
-    &:disabled {
-      cursor: not-allowed;
-      opacity: 0.35;
-    }
 
     @media (hover: hover) {
-      &:hover:not(:disabled, [aria-disabled='true'], .selected, [aria-pressed='true']) {
+      &:hover:not([aria-disabled='true'], .selected, [aria-pressed='true']) {
         background: var(--wa-color-neutral-fill-normal);
       }
     }
@@ -246,9 +221,7 @@ export default css`
       color: var(--wa-color-text-quiet);
     }
 
-    &.selected,
-    &[aria-pressed='true'],
-    &.selected:hover:not([aria-disabled='true']) {
+    &[aria-pressed='true'] {
       background: var(--wa-color-brand-fill-loud);
       color: var(--wa-color-brand-on-loud);
       font-weight: var(--wa-font-weight-semibold);
@@ -263,8 +236,7 @@ export default css`
 
   @media (forced-colors: active) {
     .day.selected,
-    .cell.month.selected,
-    .cell.year.selected {
+    .cell[aria-pressed='true'] {
       forced-color-adjust: none;
       background: Highlight;
       color: HighlightText;

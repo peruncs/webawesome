@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en" class="wa-light" data-cdn-root="{{cdnRoot}}" data-core-translations="{{coreTranslations}}">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{{title}} · PerunCS Web Awesome</title>
+    <meta name="description" content="{{description}}" />
+    <link rel="canonical" href="{{url}}" />
+    <link rel="stylesheet" id="theme" href="{{cdnRoot}}/styles/themes/default.css" />
+    <link rel="stylesheet" href="{{cdnRoot}}/styles/webawesome.css" />
+    <link rel="stylesheet" href="{{home}}assets/site.css" />
+    <script type="module" src="{{cdnRoot}}/webawesome.loader.js"></script>
+    <script type="module" src="{{home}}assets/site.js"></script>
+  </head>
+  <body>
+    <header class="site">
+      <a href="{{home}}"><strong>PerunCS Web Awesome</strong></a> <span>v{{version}}</span>
+      <nav aria-label="Site">
+        <a href="{{home}}">Home</a>
+        <a href="https://webawesome.com/docs/">Upstream Core docs</a>
+        <a href="https://github.com/peruncs/webawesome">GitHub</a>
+      </nav>
+      <div class="site-actions">
+        <label>
+          Scheme
+          <select id="scheme-select">
+            <option value="light">Light</option>
+            <option value="dark">Dark</option>
+          </select>
+        </label>
+        <label>
+          Theme
+          <select id="theme-select">
+            <option value="default">Default</option>
+            <option value="awesome">Awesome</option>
+            <option value="shoelace">Shoelace</option>
+          </select>
+        </label>
+        <label>
+          Language
+          <select id="locale-select">
+            <option value="en">English</option>
+            <option value="bg-BG">Bulgarian (bg-BG)</option>
+            <option value="de">German (de)</option>
+            <option value="ar">Arabic (ar, RTL)</option>
+          </select>
+        </label>
+      </div>
+    </header>
+    <main>{{body}}</main>
+    <footer class="site">
+      <p>
+        Fork of Web Awesome Core {{upstreamVersion}}. Core documentation and credits belong to
+        <a href="https://webawesome.com/docs/">Web Awesome</a>. PerunCS additions are MIT licensed.
+      </p>
+    </footer>
+  </body>
+</html>

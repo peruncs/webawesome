@@ -2,8 +2,11 @@
 // cspell:disable
 
 import { aTimeout, expect } from '@open-wc/testing';
+import { resetMouse, sendKeys } from '@web/test-runner-commands';
 import { html, type TemplateResult } from 'lit';
-import { fixtures } from '../../internal/test/fixture.js';
+import { waitForComponent } from '../../../../../peruncs/test/component-loaded.js';
+import { clientFixture, fixtures } from '../../internal/test/fixture.js';
+import { clickOnElement } from '../../internal/test/pointer-utilities.js';
 import type WaPcsDatePicker from './pcs-date-picker.js';
 
 const datePickerCtor = () => customElements.get('wa-pcs-date-picker') as typeof WaPcsDatePicker;
@@ -40,6 +43,8 @@ function pressKey(el: WaPcsDatePicker, key: string, options: KeyboardEventInit =
     new KeyboardEvent('keydown', { key, bubbles: true, composed: true, cancelable: true, ...options }),
   );
 }
+
+waitForComponent('wa-pcs-date-picker');
 
 for (const fixture of fixtures) {
   describe(`wa-pcs-date-picker with "${fixture.type}" rendering`, () => {
@@ -265,7 +270,7 @@ for (const fixture of fixtures) {
       await settle(el);
       expect(el.shadowRoot!.querySelectorAll('.cell.month').length).to.equal(12);
 
-      (el.shadowRoot!.querySelector('.cell.month[data-month="2"]') as HTMLElement).click();
+      (el.shadowRoot!.querySelector('.cell.month[data-iso^="2026-03"]') as HTMLElement).click();
       await settle(el);
       expect(dayCell(el, '2026-03-01')).to.exist;
 
@@ -285,13 +290,83 @@ for (const fixture of fixtures) {
       await settle(el);
       expect(el.shadowRoot!.querySelectorAll('.cell.year').length).to.equal(12);
 
-      (el.shadowRoot!.querySelector('.cell.year[data-year="2028"]') as HTMLElement).click();
+      (el.shadowRoot!.querySelector('.cell.year[data-iso^="2028"]') as HTMLElement).click();
       await settle(el);
       expect(el.shadowRoot!.querySelectorAll('.cell.month').length).to.equal(12);
 
-      (el.shadowRoot!.querySelector('.cell.month[data-month="0"]') as HTMLElement).click();
+      (el.shadowRoot!.querySelector('.cell.month[data-iso^="2028-01"]') as HTMLElement).click();
       await settle(el);
       expect(dayCell(el, '2028-01-10')).to.exist;
+    });
+
+    it('returns from the months and years to the day that has the cursor', async () => {
+      for (const months of [1, 2]) {
+        const el = await render(html`<wa-pcs-date-picker locale="en-GB" value="2026-10-14"></wa-pcs-date-picker>`);
+        el.months = months;
+        await settle(el);
+        const click = async (selector: string) => {
+          el.shadowRoot!.querySelector<HTMLElement>(selector)!.click();
+          await settle(el);
+        };
+        const state = () => [
+          el.shadowRoot!.querySelector('.title-text')!.textContent!.includes('2027'),
+          tabbableIso(el),
+          (el.shadowRoot!.activeElement as HTMLElement | null)?.dataset.iso,
+        ];
+
+        await click('.title');
+        await click('.nav.next');
+        await click('.title');
+        await click('.title');
+        expect(state(), `${months} months`).to.deep.equal([true, '2027-10-14', '2027-10-14']);
+
+        pressKey(el, 'ArrowRight');
+        await settle(el);
+        expect(tabbableIso(el)).to.equal('2027-10-15');
+      }
+    });
+
+    it('never ends a range with a first day that became unavailable', async () => {
+      const blocked = new Set<string>();
+      const isDateDisabled = (iso: string) => blocked.has(iso);
+
+      for (const [name, change, days] of [
+        ['min', el => (el.min = '2026-10-12'), [14, 16]],
+        ['max', el => (el.max = '2026-10-08'), [4, 6]],
+        ['a new function', el => (el.isDateDisabled = iso => iso === '2026-10-10'), [14, 16]],
+        ['the same function', () => blocked.add('2026-10-10'), [14, 16]],
+      ] as [string, (el: WaPcsDatePicker) => unknown, number[]][]) {
+        const el = await render(html`<wa-pcs-date-picker range value="2026-10-01/2026-10-02"></wa-pcs-date-picker>`);
+        const events = track(el, ['input', 'change']);
+        const isSelected = (iso: string) => dayCell(el, iso).getAttribute('aria-selected') === 'true';
+        const [first, second] = days.map(day => `2026-10-${String(day).padStart(2, '0')}`);
+        const click = async (iso: string) => {
+          dayCell(el, iso).click();
+          await settle(el);
+        };
+        blocked.clear();
+        el.isDateDisabled = isDateDisabled;
+        await settle(el);
+        await click('2026-10-10');
+        expect(isSelected('2026-10-10'), name).to.equal(true);
+
+        change(el);
+        await settle(el);
+
+        if (name !== 'the same function') {
+          expect(isSelected('2026-10-10'), `${name}, dropped`).to.equal(false);
+        }
+
+        await click(first);
+        expect([el.value, events.length, isSelected(first)], `${name}, starts again`).to.deep.equal([
+          '2026-10-01/2026-10-02',
+          0,
+          true,
+        ]);
+        await click(second);
+        expect(el.value, name).to.equal(`${first}/${second}`);
+        expect(events.map(event => event.type)).to.deep.equal(['input', 'change']);
+      }
     });
 
     it('flips left and right arrows in RTL', async () => {
@@ -308,6 +383,128 @@ for (const fixture of fixtures) {
       pressKey(el, 'ArrowLeft');
       await settle(el);
       expect(tabbableIso(el)).to.equal('2026-10-14');
+    });
+
+    it('moves Home and End to the first and last day of the week that can be chosen, in both directions', async () => {
+      for (const dir of ['ltr', 'rtl']) {
+        const el = await render(
+          html`<wa-pcs-date-picker dir=${dir} locale="en-GB" value="2026-10-14"></wa-pcs-date-picker>`,
+        );
+        const press = async (key: string) => {
+          el.focusDay('2026-10-14');
+          await settle(el);
+          pressKey(el, key);
+          await settle(el);
+
+          return tabbableIso(el);
+        };
+
+        // The week is Monday 12 to Sunday 18 October.
+        el.isDateDisabled = iso => ['2026-10-12', '2026-10-18'].includes(iso);
+        expect([await press('Home'), await press('End')], dir).to.deep.equal(['2026-10-13', '2026-10-17']);
+        el.min = '2026-10-13';
+        el.max = '2026-10-16';
+        expect([await press('Home'), await press('End')], `${dir}, limits`).to.deep.equal(['2026-10-13', '2026-10-16']);
+        el.isDateDisabled = () => true;
+        expect([await press('Home'), await press('End')], `${dir}, no day`).to.deep.equal(['2026-10-14', '2026-10-14']);
+      }
+    });
+
+    it('ends at the years 1000 and 9999 in every view', async () => {
+      for (const [value, edge, other, keys] of [
+        ['1000-01-01', 'prev', 'next', ['ArrowLeft', 'ArrowUp', 'PageUp']],
+        ['9999-12-31', 'next', 'prev', ['ArrowRight', 'ArrowDown', 'PageDown']],
+      ] as const) {
+        for (const months of [1, 2]) {
+          const el = await render(html`<wa-pcs-date-picker locale="en-GB" value=${value}></wa-pcs-date-picker>`);
+          el.months = months;
+          await settle(el);
+          const all = (selector: string) => [...el.shadowRoot!.querySelectorAll<HTMLElement>(selector)];
+          const nav = (button: string) => el.shadowRoot!.querySelector<HTMLButtonElement>(`.nav.${button}`)!;
+          const expectEdge = (view: string, cells: string) => {
+            const note = `${value}, ${months} months, ${view}`;
+            expect(
+              all(cells).every(cell => /^[1-9]\d{3}-\d\d-\d\d$/.test(cell.dataset.iso!)),
+              note,
+            ).to.equal(true);
+            expect([nav(edge).disabled, nav(other).disabled], note).to.deep.equal([true, false]);
+          };
+
+          expect(all('.month[role="grid"]')).to.have.lengthOf(months);
+          expect(all('.week-row').every(row => row.children.length === 7)).to.equal(true);
+          expectEdge('days', '.cell.day');
+          el.focusDay(value);
+          await settle(el);
+
+          for (const key of [...keys, 'Home', 'End']) {
+            pressKey(el, key);
+            await settle(el);
+            expect(tabbableIso(el), key).to.match(/^(1000-01|9999-12)-/);
+            el.focusDay(value);
+            await settle(el);
+          }
+
+          for (const [view, cells, count] of [
+            ['months', '.cell.month', 12],
+            ['years', '.cell.year', 11],
+          ] as const) {
+            el.shadowRoot!.querySelector<HTMLElement>('.title')!.click();
+            await settle(el);
+            expect(all(cells)).to.have.lengthOf(count);
+            expectEdge(view, cells);
+            keys.forEach(key => pressKey(el, key));
+            await settle(el);
+            expect(el.shadowRoot!.querySelector('.cell[tabindex="0"]'), view).to.exist;
+          }
+
+          nav(other).click();
+          await settle(el);
+          expect(nav(edge).disabled, 'one page away').to.equal(false);
+          nav(edge).click();
+          await settle(el);
+          expectEdge('years again', '.cell.year');
+        }
+      }
+    });
+
+    it('points the previous and next arrows with the text direction', async () => {
+      const iconOf = (el: WaPcsDatePicker, button: string) =>
+        el.shadowRoot!.querySelector(`.nav.${button} wa-icon`)!.getAttribute('name');
+      const ltr = await render(html`<wa-pcs-date-picker></wa-pcs-date-picker>`);
+      const rtl = await render(html`<wa-pcs-date-picker dir="rtl"></wa-pcs-date-picker>`);
+
+      expect([iconOf(ltr, 'prev'), iconOf(ltr, 'next')]).to.deep.equal(['chevron-left', 'chevron-right']);
+      expect([iconOf(rtl, 'prev'), iconOf(rtl, 'next')]).to.deep.equal(['chevron-right', 'chevron-left']);
+    });
+
+    it('moves by whole rows and skips unavailable cells in the month view', async () => {
+      const el = await render(html`<wa-pcs-date-picker value="2026-10-10" min="2026-05-01"></wa-pcs-date-picker>`);
+      const current = () => (el.shadowRoot!.activeElement as HTMLElement).dataset.iso!.slice(0, 7);
+      (el.shadowRoot!.querySelector('.title') as HTMLElement).click();
+      await settle(el);
+      expect(current()).to.equal('2026-10');
+
+      pressKey(el, 'ArrowUp');
+      await settle(el);
+      expect(current()).to.equal('2026-06', 'four months to a row');
+
+      const before = el.shadowRoot!.querySelector('.cell.month[data-iso^="2026-02"]') as HTMLElement;
+      expect(before.getAttribute('aria-disabled')).to.equal('true');
+      before.click();
+      await settle(el);
+      expect(el.shadowRoot!.querySelectorAll('.cell.month').length).to.equal(12, 'the view does not change');
+    });
+
+    it('stops at days that cannot be chosen instead of searching on', async () => {
+      const el = await render(html`<wa-pcs-date-picker value="2026-10-10"></wa-pcs-date-picker>`);
+      el.isDateDisabled = iso => iso !== '2026-10-10';
+      await el.updateComplete;
+      el.focusDay('2026-10-10');
+      await settle(el);
+
+      pressKey(el, 'ArrowRight');
+      await settle(el);
+      expect(tabbableIso(el)).to.equal('2026-10-10');
     });
 
     it('does not move or select while disabled', async () => {
@@ -429,3 +626,175 @@ for (const fixture of fixtures) {
     });
   });
 }
+
+// `click()` skips the focus that a pointer gives to a day before the click.
+describe('wa-pcs-date-picker with a real pointer and keyboard', () => {
+  afterEach(() => resetMouse());
+
+  const render = (template: TemplateResult) => clientFixture<WaPcsDatePicker>(template);
+  const press = async (el: WaPcsDatePicker, target: string) => {
+    const isDay = /^\d/.test(target);
+    await clickOnElement(isDay ? dayCell(el, target) : el.shadowRoot!.querySelector(target)!);
+    await settle(el);
+  };
+  const titleOf = (el: WaPcsDatePicker) => el.shadowRoot!.querySelector('.title-text')!.textContent;
+  const focusedIso = (el: WaPcsDatePicker) => (el.shadowRoot!.activeElement as HTMLElement | null)?.dataset.iso;
+
+  it('selects the day under the pointer, also one of the month before or after', async () => {
+    for (const [day, month, next] of [
+      ['2026-09-27', 'September 2026', '2026-09-28'],
+      ['2026-10-20', 'October 2026', '2026-10-21'],
+      ['2026-11-07', 'November 2026', '2026-11-08'],
+    ]) {
+      const el = await render(html`<wa-pcs-date-picker locale="en-US" value="2026-10-14"></wa-pcs-date-picker>`);
+      const events = track(el, ['input', 'change']);
+      await press(el, day);
+      expect([el.value, titleOf(el), focusedIso(el), tabbableIso(el)]).to.deep.equal([day, month, day, day]);
+      expect(events.map(event => event.type)).to.deep.equal(['input', 'change']);
+
+      await sendKeys({ press: 'ArrowRight' });
+      await sendKeys({ press: 'Enter' });
+      await settle(el);
+      expect([el.value, focusedIso(el)], 'keyboard').to.deep.equal([next, next]);
+      // The next one has to be inside the window.
+      el.remove();
+    }
+  });
+
+  it('selects a range whose days are in the month before and after', async () => {
+    const el = await render(html`<wa-pcs-date-picker locale="en-US" range></wa-pcs-date-picker>`);
+    const events = track(el, ['input', 'change']);
+    el.focusDay('2026-10-14');
+    await settle(el);
+    await press(el, '2026-09-29');
+    expect([el.value, events.length, titleOf(el), focusedIso(el)]).to.deep.equal([
+      '',
+      0,
+      'September 2026',
+      '2026-09-29',
+    ]);
+    await press(el, '2026-10-02');
+    expect([el.value, titleOf(el), focusedIso(el)]).to.deep.equal([
+      '2026-09-29/2026-10-02',
+      'October 2026',
+      '2026-10-02',
+    ]);
+    expect(events.length).to.equal(2);
+  });
+
+  it('stays on its month after a click on an unavailable day, and turns the page from there', async () => {
+    for (const [day, button, month, limits] of [
+      ['2026-09-30', '.nav.next', 'November 2026', { isDateDisabled: (iso: string) => iso === '2026-09-30' }],
+      ['2026-11-07', '.nav.prev', 'September 2026', { isDateDisabled: (iso: string) => iso === '2026-11-07' }],
+      ['2026-09-30', '.nav.next', 'November 2026', { min: '2026-10-01' }],
+      ['2026-11-07', '.nav.prev', 'September 2026', { max: '2026-10-31' }],
+    ] as const) {
+      const el = await render(html`<wa-pcs-date-picker locale="en-US" value="2026-10-14"></wa-pcs-date-picker>`);
+      const events = track(el, ['input', 'change']);
+      Object.assign(el, limits);
+      await settle(el);
+      await press(el, day);
+      expect([el.value, events.length, titleOf(el)], day).to.deep.equal(['2026-10-14', 0, 'October 2026']);
+      await press(el, button);
+      expect(titleOf(el), button).to.equal(month);
+      const tabbable = dayCell(el, tabbableIso(el));
+      expect(tabbable.classList.contains('outside'), `${day}, then ${button}`).to.equal(false);
+      el.remove();
+    }
+  });
+
+  it('moves with the keys from the unavailable day that was clicked, and never the other way at a limit', async () => {
+    const min = { min: '2026-10-01' };
+    const max = { max: '2026-10-31' };
+    const noFirst = { ...min, isDateDisabled: (iso: string) => iso === '2026-10-01' };
+    const single = { isDateDisabled: (iso: string) => iso === '2026-09-30' };
+
+    // The days that the keys go to, or '' for a key that stays.
+    for (const [dir, limits, day, moves] of [
+      ['ltr', min, '2026-09-30', { ArrowRight: '2026-10-01', ArrowLeft: '', ArrowDown: '2026-10-07', ArrowUp: '' }],
+      ['ltr', min, '2026-09-30', { PageDown: '2026-10-30', PageUp: '', Home: '2026-10-01', End: '2026-10-03' }],
+      ['ltr', min, '2026-09-27', { ArrowRight: '2026-10-01' }],
+      ['ltr', max, '2026-11-01', { ArrowLeft: '2026-10-31', ArrowRight: '', ArrowUp: '2026-10-25', ArrowDown: '' }],
+      ['ltr', max, '2026-11-01', { PageUp: '2026-10-01', PageDown: '', Home: '', End: '' }],
+      ['ltr', noFirst, '2026-09-30', { ArrowRight: '2026-10-02', ArrowLeft: '' }],
+      ['ltr', single, '2026-09-30', { ArrowRight: '2026-10-01', ArrowLeft: '2026-09-29' }],
+      ['rtl', min, '2026-09-30', { ArrowLeft: '2026-10-01', ArrowRight: '' }],
+      ['rtl', max, '2026-11-01', { ArrowRight: '2026-10-31', ArrowLeft: '' }],
+    ] as [string, object, string, Record<string, string>][]) {
+      for (const [key, expected] of Object.entries(moves)) {
+        const note = `${dir} ${JSON.stringify(limits)} ${day} ${key}`;
+        const el = await render(
+          html`<wa-pcs-date-picker dir=${dir} locale="en-US" value="2026-10-14"></wa-pcs-date-picker>`,
+        );
+        const keys = track(el, ['keydown']);
+        const events = track(el, ['input', 'change']);
+        Object.assign(el, limits);
+        await settle(el);
+        await press(el, day);
+        expect(focusedIso(el), note).to.equal(day);
+        await sendKeys({ press: key });
+        await settle(el);
+        expect([focusedIso(el), keys[0].defaultPrevented], note).to.deep.equal([expected || day, true]);
+        await sendKeys({ press: 'Enter' });
+        await settle(el);
+        expect([el.value, events.length], `${note}, Enter`).to.deep.equal(expected ? [expected, 2] : ['2026-10-14', 0]);
+        el.remove();
+      }
+    }
+  }).timeout(20_000);
+
+  it('keeps to whole years with Shift when the day of the next year cannot be chosen', async () => {
+    for (const [key, blocked, expected] of [
+      ['PageDown', '2027-10-14', '2028-10-14'],
+      ['PageUp', '2025-10-14', '2024-10-14'],
+    ]) {
+      const el = await render(html`<wa-pcs-date-picker locale="en-US" value="2026-10-14"></wa-pcs-date-picker>`);
+      el.isDateDisabled = iso => iso === blocked;
+      await settle(el);
+      el.focus();
+      await sendKeys({ press: `Shift+${key}` });
+      await settle(el);
+      expect(focusedIso(el), key).to.equal(expected);
+      el.remove();
+    }
+  });
+
+  it('moves from the unavailable month or year that has the focus', async () => {
+    for (const [titles, cell, key, expected] of [
+      [1, '2026-08', 'ArrowRight', '2026-10'],
+      [1, '2026-08', 'ArrowLeft', '2026-08'],
+      [1, '2026-08', 'Home', '2026-10'],
+      [2, '2024', 'ArrowRight', '2026'],
+      [2, '2024', 'ArrowLeft', '2024'],
+    ] as const) {
+      const el = await render(
+        html`<wa-pcs-date-picker locale="en-US" value="2026-10-14" min="2026-10-05"></wa-pcs-date-picker>`,
+      );
+
+      for (let count = 0; count < titles; count++) {
+        await press(el, '.title');
+      }
+
+      // WebKit on macOS gives a button no focus on a click.
+      el.shadowRoot!.querySelector<HTMLElement>(`.cell[data-iso^="${cell}"]`)!.focus();
+      await sendKeys({ press: key });
+      await settle(el);
+      expect(focusedIso(el)?.slice(0, cell.length), `${cell} ${key}`).to.equal(expected);
+      el.remove();
+    }
+  });
+
+  it('keeps two months in place when a day before a new minimum is clicked', async () => {
+    const el = await render(html`<wa-pcs-date-picker locale="en-US" value="2026-10-14"></wa-pcs-date-picker>`);
+    const events = track(el, ['input', 'change']);
+    el.months = 2;
+    await settle(el);
+    el.focusDay('2026-11-06');
+    await settle(el);
+    el.min = '2026-11-05';
+    await settle(el);
+    const title = titleOf(el);
+    await press(el, '2026-10-12');
+    expect([el.value, events.length, titleOf(el)]).to.deep.equal(['2026-10-14', 0, title]);
+  });
+});

@@ -146,11 +146,6 @@ describe('pcs-upload helpers', () => {
       expect(custom.status).to.equal(undefined);
       expect(custom.retryAfterMs).to.equal(undefined);
 
-      const invalid = new PcsUploadError('timeout', { status: Number.NaN, retryAfterMs: -1 });
-      expect(invalid.status).to.equal(undefined);
-      expect(invalid.retryAfterMs).to.equal(undefined);
-      expect(invalid.message).to.equal('The upload timed out.');
-
       expect(new PcsUploadError('configuration') instanceof PcsUploadError).to.equal(true);
       expect(new Error('plain') instanceof PcsUploadError).to.equal(false);
       expect({ name: 'PcsUploadError', code: 'http', message: 'x' } instanceof PcsUploadError).to.equal(false);

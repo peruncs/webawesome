@@ -14,9 +14,9 @@ import {
   PAGES_BASE_URL,
   pagesRoutes,
   REPO_URL,
-  upstreamVersion,
   validateReleaseConfig,
 } from './release-config.mjs';
+import { renderReleaseText, rewriteUpstreamText } from './release-text.mjs';
 import { verifyBuild } from './verify-build.mjs';
 
 export const DEFAULT_STAGE_DIR = path.join(os.tmpdir(), 'peruncs-webawesome-stage');
@@ -62,43 +62,6 @@ function textFilesUnder(dir, extensions = ['.md', '.txt', '.json', '.html', '.js
   return walkFiles(dir).filter(rel => extensions.some(ext => rel.endsWith(ext)));
 }
 
-/** Deterministic generated URL/package rewrite. Safe to apply twice to the same text. */
-export function rewriteText(text, version, upstream = version) {
-  let out = String(text);
-  const forkBase = `https://cdn.jsdelivr.net/npm/${PACKAGE_NAME}@${version}/dist-cdn/`;
-  const upstreams = [...new Set([upstream, version])];
-  for (const v of upstreams) {
-    out = out.replace(
-      new RegExp(`https://cdn\\.jsdelivr\\.net/npm/@awesome\\.me/webawesome@${escapeRegExp(v)}/dist-cdn/`, 'g'),
-      forkBase,
-    );
-    out = out.replace(
-      new RegExp(`https://ka-f\\.webawesome\\.com/webawesome@${escapeRegExp(v)}/dist-cdn/`, 'g'),
-      forkBase,
-    );
-    out = out.replace(new RegExp(`https://ka-f\\.webawesome\\.com/webawesome@${escapeRegExp(v)}/`, 'g'), forkBase);
-    out = out.replace(
-      new RegExp(`https://cdn\\.jsdelivr\\.net/npm/@awesome\\.me/webawesome@${escapeRegExp(v)}/(?!dist-cdn/)`, 'g'),
-      `https://cdn.jsdelivr.net/npm/${PACKAGE_NAME}@${version}/dist-cdn/`,
-    );
-  }
-  out = out.replace(
-    /https:\/\/ka-f\.webawesome\.com\/webawesome@[^/\s"'`)]+\/?/g,
-    `https://cdn.jsdelivr.net/npm/${PACKAGE_NAME}@${version}/dist-cdn/`,
-  );
-  out = out.replace(/@awesome\.me\/webawesome(?!-pro)/g, PACKAGE_NAME);
-  out = out.replace(new RegExp(`${escapeRegExp(PACKAGE_NAME)}@<version>`, 'g'), `${PACKAGE_NAME}@${version}`);
-  for (const v of upstreams) {
-    out = out.replace(
-      new RegExp(`${escapeRegExp(PACKAGE_NAME)}@${escapeRegExp(v)}(?![0-9A-Za-z.\-])`, 'g'),
-      `${PACKAGE_NAME}@${version}`,
-    );
-  }
-  out = out.replace(/(dist-cdn\/)+(dist-cdn\/)/g, '$1');
-  out = out.replace(/dist-cdn\/dist-cdn\//g, 'dist-cdn/');
-  return out;
-}
-
 function escapeRegExp(value) {
   return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
@@ -126,7 +89,7 @@ function replaceUpstreamPcsDocs(value, routeByTag) {
 }
 
 /** Rewrites CEM, web-types and VS Code metadata with fork identity and canonical PCS URLs. */
-export function rewriteMetadata(dir, { config, version, upstream }) {
+export function rewriteMetadata(dir, { config, version }) {
   const tags = config.components ?? [];
   const routeByTag = new Map(
     pagesRoutes(config)
@@ -182,7 +145,6 @@ export function rewriteMetadata(dir, { config, version, upstream }) {
     writeJsonFile(vscodePath, vscode);
   }
 
-  void upstream;
   return errors;
 }
 
@@ -200,6 +162,7 @@ function buildStagedPackageJson(source, config, version) {
   pkg.repository = { type: 'git', url: 'git+https://github.com/peruncs/webawesome.git' };
   pkg.bugs = { url: `${REPO_URL}/issues` };
   pkg.publishConfig = { access: 'public' };
+  pkg.jsdelivr = './dist-cdn/webawesome.loader.js';
   pkg.files = [
     'README.md',
     'LICENSE.md',
@@ -229,7 +192,7 @@ function rewritePcsDocsUrls(text, config) {
   return out;
 }
 
-function stageSkillsTree(targetDir, { repoRoot, version }) {
+function stageSkillsTree(targetDir, { repoRoot, config }) {
   const skillsDir = path.join(targetDir, 'skills');
   rmSync(skillsDir, { recursive: true, force: true });
   const upstreamSkills = path.join(repoRoot, 'packages/webawesome/dist/skills');
@@ -247,9 +210,8 @@ function stageSkillsTree(targetDir, { repoRoot, version }) {
 
     const templateRel = `peruncs/skills/templates/${skillName}/SKILL.md`;
     const template = readFileSync(path.join(repoRoot, templateRel), 'utf8');
-    const rendered = template.replace(/\{\{version\}\}/g, version);
-    if (rendered.includes('{{')) throw new Error(`Unresolved placeholder in ${templateRel}`);
-    writeFileSync(path.join(skillsDir, skillName, 'SKILL.md'), rendered);
+    const rendered = renderReleaseText(template, config);
+    writeFileSync(path.join(skillsDir, skillName, 'SKILL.md'), rewritePcsDocsUrls(rendered, config));
   }
 }
 
@@ -259,7 +221,6 @@ export async function stageRelease(options = {}) {
   const validation = validateReleaseConfig(loaded.config, { repoRoot, allowEmptyComponents });
   if (!validation.ok) throw new Error(`Release config invalid:\n${validation.errors.join('\n')}`);
   const { config, version, tag } = validation;
-  const upstream = upstreamVersion(config) ?? String(config.upstreamTag).replace(/^v/, '');
   const pkgDir = path.join(repoRoot, 'packages/webawesome');
 
   for (const rel of ['dist/webawesome.js', 'dist-cdn/webawesome.js', 'dist/custom-elements.json', 'dist/llms.txt']) {
@@ -276,7 +237,7 @@ export async function stageRelease(options = {}) {
   writeFileSync(
     path.join(outDir, 'README.md'),
     rewritePcsDocsUrls(
-      rewriteText(readFileSync(path.join(repoRoot, 'peruncs/README.md'), 'utf8'), version, upstream),
+      renderReleaseText(readFileSync(path.join(repoRoot, 'peruncs/README.md'), 'utf8'), config),
       config,
     ),
   );
@@ -284,21 +245,21 @@ export async function stageRelease(options = {}) {
   cpSync(path.join(repoRoot, 'peruncs/LICENSE-PERUNCS.md'), path.join(outDir, 'LICENSE-PERUNCS.md'));
   writeFileSync(
     path.join(outDir, 'NOTICE.md'),
-    rewriteText(readFileSync(path.join(repoRoot, 'peruncs/NOTICE.md'), 'utf8'), version, upstream),
+    renderReleaseText(readFileSync(path.join(repoRoot, 'peruncs/NOTICE.md'), 'utf8'), config),
   );
 
   for (const tree of ['dist', 'dist-cdn']) {
     const treeDir = path.join(outDir, tree);
-    stageSkillsTree(treeDir, { repoRoot, version });
+    stageSkillsTree(treeDir, { repoRoot, config });
 
     const llms = path.join(treeDir, 'llms.txt');
     if (existsSync(llms))
-      writeFileSync(llms, rewritePcsDocsUrls(rewriteText(readFileSync(llms, 'utf8'), version, upstream), config));
+      writeFileSync(llms, rewritePcsDocsUrls(rewriteUpstreamText(readFileSync(llms, 'utf8'), config), config));
     for (const rel of textFilesUnder(path.join(treeDir, 'skills'), ['.md', '.txt', '.json', '.html'])) {
       const file = path.join(treeDir, 'skills', rel);
-      writeFileSync(file, rewritePcsDocsUrls(rewriteText(readFileSync(file, 'utf8'), version, upstream), config));
+      writeFileSync(file, rewritePcsDocsUrls(rewriteUpstreamText(readFileSync(file, 'utf8'), config), config));
     }
-    const metadataErrors = rewriteMetadata(treeDir, { config, version, upstream });
+    const metadataErrors = rewriteMetadata(treeDir, { config, version });
     if (metadataErrors.length) throw new Error(metadataErrors.join('\n'));
   }
   cpSync(path.join(outDir, 'dist/custom-elements.json'), path.join(outDir, 'custom-elements.json'));
@@ -421,15 +382,9 @@ function checkSkillMarkdown(file, { version, errors, warnings }, stagedSkillsDir
   }
 }
 
-function checkSelectionGuide(file, cem, errors) {
-  const text = readFileSync(file, 'utf8');
-  errors.push(...markdownHygieneErrors(text, 'choosing-components.md'));
-  if (/\(Pro\)/.test(text)) errors.push(`${path.basename(file)}: contains (Pro) rows`);
-  const declarations = [];
-  for (const mod of cem?.modules ?? []) {
-    for (const decl of mod.declarations ?? []) if (decl.customElement) declarations.push(decl);
-  }
-  const byTag = new Map(declarations.map(decl => [decl.tagName, decl]));
+/** Finds `wa-*` tags and attributes in example markup that the manifest does not know. */
+export function markupErrors(text, { label, byTag }) {
+  const errors = [];
   const globalAttrs = new Set([
     'class',
     'id',
@@ -454,7 +409,7 @@ function checkSelectionGuide(file, cem, errors) {
     const attrs = match[2];
     const decl = byTag.get(tag);
     if (!decl) {
-      errors.push(`choosing-components.md: unknown tag <${tag}>`);
+      errors.push(`${label}: unknown tag <${tag}>`);
       continue;
     }
     const knownAttrs = new Set((decl.attributes ?? []).map(attr => attr.name));
@@ -469,17 +424,30 @@ function checkSelectionGuide(file, cem, errors) {
       if (name.startsWith('@') || name.startsWith(':') || name.startsWith('.') || name.startsWith('?')) continue;
       if (name.startsWith('aria-') || name.startsWith('data-') || globalAttrs.has(name)) continue;
       if (!knownAttrs.has(name) && !knownProps.has(name)) {
-        errors.push(`choosing-components.md: <${tag}> has unknown attribute ${name}`);
+        errors.push(`${label}: <${tag}> has unknown attribute ${name}`);
       }
     }
   }
+  return errors;
+}
+
+function checkSelectionGuide(file, cem, errors) {
+  const text = readFileSync(file, 'utf8');
+  errors.push(...markdownHygieneErrors(text, 'choosing-components.md'));
+  if (/\(Pro\)/.test(text)) errors.push(`${path.basename(file)}: contains (Pro) rows`);
+  const declarations = [];
+  for (const mod of cem?.modules ?? []) {
+    for (const decl of mod.declarations ?? []) if (decl.customElement) declarations.push(decl);
+  }
+  const byTag = new Map(declarations.map(decl => [decl.tagName, decl]));
+  errors.push(...markupErrors(text, { label: 'choosing-components.md', byTag }));
   for (const tag of byTag.keys()) {
     if (!tag.startsWith('wa-pcs-')) continue;
     if (!text.includes(`<${tag}`)) errors.push(`choosing-components.md: missing PerunCS component <${tag}>`);
   }
 }
 
-function checkExamplesResolve(text, { label, version, cdnDir, errors }) {
+export function checkExamplesResolve(text, { label, version, cdnDir, errors }) {
   const re = /https:\/\/cdn\.jsdelivr\.net\/npm\/@peruncs\/webawesome@([^/\s"'`)]+)\/dist-cdn\/([^\s"'`)<>\]]+)/g;
   let match;
   while ((match = re.exec(text))) {
@@ -494,7 +462,78 @@ function checkExamplesResolve(text, { label, version, cdnDir, errors }) {
   }
 }
 
-/** Read-only validation of a staged release directory or extracted tarball. */
+/** Checks local href/src values in built Pages files, including the /webawesome/ project base path. */
+export function pagesLinkErrors(pagesDir, config) {
+  const errors = [];
+  const basePath = new URL(PAGES_BASE_URL).pathname.replace(/\/$/, '');
+  const routes = pagesRoutes(config);
+
+  const resolveWithinBase = (within, rawPath) => {
+    const segments = within.split('/').filter(Boolean);
+    for (const rawSegment of rawPath.split('/')) {
+      if (!rawSegment || rawSegment === '.') continue;
+      if (rawSegment === '..') {
+        if (segments.length === 0) return null;
+        segments.pop();
+        continue;
+      }
+      let segment;
+      try {
+        segment = decodeURIComponent(rawSegment);
+      } catch {
+        return null;
+      }
+      if (!segment || segment === '.' || segment === '..' || segment.includes('/') || segment.includes('\\'))
+        return null;
+      segments.push(segment);
+    }
+    return `/${segments.join('/')}${rawPath.endsWith('/') ? '/' : ''}`;
+  };
+
+  for (const route of routes) {
+    const file = path.join(pagesDir, route.file);
+    if (!existsSync(file) || statSync(file).size === 0) continue;
+    const routePath = new URL(route.url).pathname;
+    const within = routePath.slice(basePath.length) || '/';
+    const html = readFileSync(file, 'utf8')
+      .replace(/<script\b([^>]*)>[\s\S]*?<\/script>/gi, '<script$1></script>')
+      .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '');
+    const attrRe = /\b(?:href|src)\s*=\s*(?:"([^"]*)"|'([^']*)')/gi;
+    let match;
+    while ((match = attrRe.exec(html))) {
+      const raw = (match[1] ?? match[2] ?? '').trim().replace(/&amp;/g, '&');
+      if (!raw || raw.startsWith('#') || raw.startsWith('//')) continue;
+      if (/^[a-z][a-z0-9+.-]*:/i.test(raw)) continue;
+      const pathOnly = raw.split('#')[0].split('?')[0];
+      if (!pathOnly) continue;
+      let target;
+      if (pathOnly.startsWith('/')) {
+        if (pathOnly === basePath || pathOnly === `${basePath}/`) target = '/';
+        else if (pathOnly.startsWith(`${basePath}/`)) target = resolveWithinBase('/', pathOnly.slice(basePath.length));
+        else target = null;
+      } else {
+        target = resolveWithinBase(within, pathOnly);
+      }
+      if (target === null) {
+        errors.push(`${route.file}: link ${JSON.stringify(raw)} escapes the Pages base path ${basePath}/`);
+        continue;
+      }
+      const rel = target.replace(/^\//, '');
+      const candidates =
+        target.endsWith('/') || target === '/' ? [`${rel}index.html`] : [rel, `${rel}/index.html`, `${rel}.html`];
+      if (
+        !candidates.some(candidate => {
+          const full = path.join(pagesDir, candidate);
+          return existsSync(full) && statSync(full).isFile();
+        })
+      ) {
+        errors.push(`${route.file}: link ${JSON.stringify(raw)} does not resolve in the Pages output`);
+      }
+    }
+  }
+  return errors;
+}
+
 export async function checkStagedRelease(options = {}) {
   const {
     dir,
@@ -512,7 +551,6 @@ export async function checkStagedRelease(options = {}) {
   if (!validation.ok) return { ok: false, errors: validation.errors, warnings };
   const { config, version } = validation;
   const tags = config.components ?? [];
-  const upstream = upstreamVersion(config) ?? String(config.upstreamTag).replace(/^v/, '');
   const routeByTag = new Map(
     pagesRoutes(config)
       .filter(r => r.kind === 'component')
@@ -532,6 +570,12 @@ export async function checkStagedRelease(options = {}) {
       if (pkg.repository?.url !== 'git+https://github.com/peruncs/webawesome.git')
         errors.push('package.json repository is not the fork repository');
       if (pkg.homepage !== `${PAGES_BASE_URL}/`) errors.push('package.json homepage is not the Pages URL');
+      if (pkg.publishConfig?.access !== 'public') errors.push('package.json publishConfig.access must be public');
+      if (pkg.jsdelivr !== './dist-cdn/webawesome.loader.js') {
+        errors.push('package.json jsdelivr must point to ./dist-cdn/webawesome.loader.js');
+      } else if (!existsSync(path.join(dir, 'dist-cdn/webawesome.loader.js'))) {
+        errors.push('package.json jsdelivr target dist-cdn/webawesome.loader.js is missing');
+      }
       const files = new Set(pkg.files ?? []);
       for (const needed of [
         'README.md',
@@ -743,9 +787,9 @@ export async function checkStagedRelease(options = {}) {
     for (const route of pagesRoutes(config)) {
       if (!existsSync(path.join(pagesDir, route.file))) errors.push(`Pages output is missing route ${route.file}`);
     }
+    errors.push(...pagesLinkErrors(pagesDir, config));
   }
 
-  void upstream;
   return { ok: errors.length === 0, errors, warnings, version };
 }
 

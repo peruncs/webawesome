@@ -1,5 +1,8 @@
+import type { PcsImageCrop } from '../internal/pcs/image-geometry.js';
+
 export interface WaPcsCropApplyEventDetail {
-  crop: { x: number; y: number; width: number; height: number };
+  /** The crop as fractions (0-1) of the oriented image. */
+  crop: PcsImageCrop;
 }
 
 export class WaPcsCropApplyEvent extends Event {

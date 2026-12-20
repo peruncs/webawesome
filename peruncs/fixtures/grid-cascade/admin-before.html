@@ -22,47 +22,47 @@
       <wa-button id="non-grid-button">Save</wa-button>
       <wa-input id="non-grid-input" label="Name"></wa-input>
 
-      <section data-grid-root class="section">
+      <section class="section">
         <h2 id="orders-heading">Orders</h2>
-        <form class="data-grid-toolbar" aria-controls="grid"><input name="q" aria-label="Filter orders" /></form>
-        <wa-pcs-data-grid id="grid" size="m" density="compact" zebra>
-          <div class="data-grid-batch-actions wa-cluster">
+        <form aria-controls="grid"><input name="q" aria-label="Filter orders" /></form>
+        <wa-pcs-data-grid id="grid" size="m" density="compact" selectable zebra>
+          <div data-grid-actions class="wa-cluster">
             <span class="batch-count">Selected</span>
             <button type="button" class="fixture-chip">Remove</button>
           </div>
-          <div class="data-grid-sort-select">
+          <div data-grid-sort>
             <select aria-label="Sort by">
               <option>Name</option>
             </select>
           </div>
-          <table class="data-grid" data-grid aria-labelledby="orders-heading">
+          <table aria-labelledby="orders-heading">
             <thead>
               <tr>
-                <th><wa-checkbox class="select-all-checkbox" aria-label="Select all"></wa-checkbox></th>
+                <th><wa-checkbox aria-label="Select all"></wa-checkbox></th>
                 <th data-col="name">Name</th>
                 <th data-col="amount">Amount</th>
-                <th data-col="status" class="sortable">
-                  <button type="button" class="sort-button" data-action="sort" data-value="status">Status</button>
+                <th data-col="status" aria-sort="none">
+                  <button type="button">Status</button>
                 </th>
-                <th data-col="actions">Actions</th>
+                <th data-row-actions>Actions</th>
               </tr>
             </thead>
             <tbody>
-              <tr data-id="1">
-                <td><wa-checkbox class="row-select-checkbox" value="1" aria-label="Select row 1"></wa-checkbox></td>
+              <tr data-row-id="1">
+                <td><wa-checkbox aria-label="Select row 1"></wa-checkbox></td>
                 <td id="grid-cell-name">Alpha</td>
-                <td id="grid-cell-amount" data-amount>120.00</td>
+                <td id="grid-cell-amount" class="wa-text-end">120.00</td>
                 <td>Open</td>
-                <td data-col="actions" class="data-grid-actions">
+                <td data-row-actions>
                   <div class="wa-cluster"><button type="button" class="fixture-chip">Edit</button></div>
                 </td>
               </tr>
-              <tr data-id="2">
-                <td><wa-checkbox class="row-select-checkbox" value="2" aria-label="Select row 2"></wa-checkbox></td>
+              <tr data-row-id="2">
+                <td><wa-checkbox aria-label="Select row 2"></wa-checkbox></td>
                 <td>Beta</td>
-                <td data-amount>80.00</td>
+                <td class="wa-text-end">80.00</td>
                 <td>Closed</td>
-                <td data-col="actions" class="data-grid-actions">
+                <td data-row-actions>
                   <div class="wa-cluster"><button type="button" class="fixture-chip">Edit</button></div>
                 </td>
               </tr>
@@ -73,7 +73,7 @@
 
       <div class="app-override section">
         <wa-pcs-data-grid id="override-grid" size="m" density="compact">
-          <table class="data-grid" data-grid aria-label="Override orders">
+          <table aria-label="Override orders">
             <thead>
               <tr>
                 <th data-col="name">Name</th>
@@ -81,7 +81,7 @@
               </tr>
             </thead>
             <tbody>
-              <tr data-id="1">
+              <tr data-row-id="1">
                 <td id="override-cell-name">Gamma</td>
                 <td>Open</td>
               </tr>
@@ -92,24 +92,24 @@
 
       <div class="narrow-shell section">
         <wa-pcs-data-grid id="cards-grid" size="m" density="compact">
-          <div class="data-grid-sort-select">
+          <div data-grid-sort>
             <select aria-label="Sort cards">
               <option>Name</option>
             </select>
           </div>
-          <table class="data-grid" data-grid aria-label="Card orders">
+          <table aria-label="Card orders">
             <thead>
               <tr>
                 <th data-col="name">Name</th>
                 <th data-col="status">Status</th>
-                <th data-col="actions">Actions</th>
+                <th data-row-actions>Actions</th>
               </tr>
             </thead>
             <tbody>
-              <tr data-id="1">
+              <tr data-row-id="1">
                 <td id="card-cell-name">Delta</td>
                 <td id="card-cell-status">Open</td>
-                <td data-col="actions" class="data-grid-actions">
+                <td data-row-actions>
                   <div class="wa-cluster"><button type="button" class="fixture-chip">Edit</button></div>
                 </td>
               </tr>

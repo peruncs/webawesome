@@ -6,9 +6,9 @@ import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import {
   ALLOWED_UPSTREAM_PATH,
-  FORK_WORKFLOWS,
   compareStrings,
   defaultRepoRoot,
+  FORK_WORKFLOWS,
   loadReleaseConfig,
   validateReleaseConfig,
 } from './release-config.mjs';
@@ -339,7 +339,9 @@ if (isRunAsMain()) {
   try {
     const args = parseArgs(process.argv.slice(2));
     if (args.help) {
-      console.log('Usage: node peruncs/scripts/check-diff.mjs [--repo-root DIR] [--base SHA] [--allow-empty-components] [--json]');
+      console.log(
+        'Usage: node peruncs/scripts/check-diff.mjs [--repo-root DIR] [--base SHA] [--allow-empty-components] [--json]',
+      );
       process.exit(0);
     }
     const result = runCheckDiff(args);

@@ -22,22 +22,6 @@ export function columnLabels(headerTexts: readonly (string | null | undefined)[]
   return headerTexts.map(text => (text ?? '').trim() || fallback);
 }
 
-export interface RowLabelCell {
-  label?: string | null;
-}
-
-/**
- * Label for the cells of one row, or null when the row does not map one cell to one column (a colspan row such as
- * an empty-state message). Existing labels are never replaced.
- */
-export function rowLabels(labels: readonly string[], cells: readonly RowLabelCell[]): string[] | null {
-  if (cells.length !== labels.length) {
-    return null;
-  }
-
-  return cells.map((cell, index) => cell.label ?? labels[index]);
-}
-
 export interface AccessibleNameParts {
   explicit?: string;
   caption?: string;
@@ -72,22 +56,6 @@ export function selectionState(checked: number, total: number): SelectionSummary
     indeterminate: checked > 0 && checked < total,
     count: checked,
   };
-}
-
-/**
- * Applies one request-group start (`delta` 1) or finish/abort (`delta` -1) to the active counts and answers the
- * group's new count. Counts never go below zero, so a duplicated finish for an aborted request is harmless.
- */
-export function adjustRequestGroup(counts: Map<string, number>, group: string, delta: number): number {
-  const active = Math.max(0, (counts.get(group) ?? 0) + delta);
-
-  if (active === 0) {
-    counts.delete(group);
-  } else {
-    counts.set(group, active);
-  }
-
-  return active;
 }
 
 export interface SortIntent {

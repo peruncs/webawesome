@@ -1,5 +1,7 @@
+import type { PcsFileRejection } from '../utilities/pcs-upload.js';
+
 export interface WaPcsFileRejectEventDetail {
-  rejected: { file: File; reason: string }[];
+  rejected: readonly PcsFileRejection[];
 }
 
 export class WaPcsFileRejectEvent extends Event {

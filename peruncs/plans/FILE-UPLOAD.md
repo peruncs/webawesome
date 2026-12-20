@@ -169,7 +169,7 @@ Reuse that distinction while retaining the simpler public per-item contract.
 - [ ] Test three files at concurrency two with the first callback delayed and the second rejected. The
   third must run as soon as the second settles. Never require the whole selection to finish preparing
   inside a per-file callback. Document that a callback waiting for work in a later slot can deadlock.
-- [ ] Keep the existing [aggregate progress](https://github.com/peruncs/webawesome/blob/918adfc3171d0eede5726b920b00e1abde4a0a9d/packages/webawesome/src/components/pcs-file-upload/pcs-file-upload.ts#L789-L829) over active and completed items. State this
+- [ ] Keep the existing [aggregate progress](https://github.com/peruncs/webawesome/blob/918adfc3171d0eede5726b920b00e1abde4a0a9d/packages/webawesome/src/components/pcs-file-upload/pcs-file-upload.ts#L789-L829) over waiting, active and completed items. State this
   denominator in the docs. Ignore stale reports, clamp invalid values and never divide by zero. Verify
   unknown lengths, zero-byte files and a retry after partial transfer.
 
@@ -269,8 +269,7 @@ set -eu
 npm run test:parts
 for group in pcs-upload pcs-file-input pcs-file-upload pcs-xhr-upload pcs-image-prepare pcs-image-cropper
 do
-  CSR_ONLY=true SSR_ONLY=false npx --no-install web-test-runner --group "$group"
-  CSR_ONLY=false SSR_ONLY=true npx --no-install web-test-runner --group "$group"
+  npx --no-install web-test-runner --config ../../peruncs/scripts/wtr.config.mjs --group "$group"
 done
 ```
 

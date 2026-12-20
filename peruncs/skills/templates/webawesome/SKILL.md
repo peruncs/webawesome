@@ -17,7 +17,7 @@ compatibility: Works in modern browsers. Requires no build tools when using the 
 
 # PerunCS Web Awesome
 
-PerunCS Web Awesome is a public fork of Web Awesome Core `v3.16.0` with seven added `wa-pcs-*` elements. All 81 Core
+PerunCS Web Awesome is a public fork of Web Awesome Core `{{upstreamTag}}` with seven added `wa-pcs-*` elements. All 81 Core
 components keep their upstream API. Core documentation lives upstream at https://webawesome.com/docs/; the additions
 are documented at https://peruncs.github.io/webawesome/.
 
@@ -38,9 +38,9 @@ import '@peruncs/webawesome/dist/components/pcs-combobox/pcs-combobox.js';
 For the CDN, use explicit versioned filenames. Bare jsDelivr URLs never resolve prereleases:
 
 ```html
-<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@peruncs/webawesome@{{version}}/dist-cdn/styles/themes/default.css" />
-<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@peruncs/webawesome@{{version}}/dist-cdn/styles/webawesome.css" />
-<script type="module" src="https://cdn.jsdelivr.net/npm/@peruncs/webawesome@{{version}}/dist-cdn/webawesome.loader.js"></script>
+<link rel="stylesheet" href="{{cdnRoot}}/styles/themes/default.css" />
+<link rel="stylesheet" href="{{cdnRoot}}/styles/webawesome.css" />
+<script type="module" src="{{cdnRoot}}/webawesome.loader.js"></script>
 ```
 
 Load one Web Awesome distribution per document. For setup, frameworks, the autoloader and imports, read
@@ -63,8 +63,9 @@ declarations, `custom-elements.json`, React wrappers and editor metadata in `@pe
 | `wa-pcs-date-input` | Form-associated date, date-time and date-range field with popup calendar, time controls and presets | https://peruncs.github.io/webawesome/components/pcs-date-input/ |
 | `wa-pcs-file-input` | Form-associated file picker and drop target with accept, size and count validation | https://peruncs.github.io/webawesome/components/pcs-file-input/ |
 | `wa-pcs-file-upload` | Upload queue with progress, retry, cancel, concurrency and custom prepare or transport adapters | https://peruncs.github.io/webawesome/components/pcs-file-upload/ |
-| `wa-pcs-image-cropper` | Image preview with an interactive crop selection, aspect presets and an optional cropper adapter | https://peruncs.github.io/webawesome/components/pcs-image-cropper/ |
+| `wa-pcs-image-cropper` | Image preview with an interactive crop selection, aspect presets and normalized crop events | https://peruncs.github.io/webawesome/components/pcs-image-cropper/ |
 | `wa-pcs-data-grid` | Light-DOM responsive table that switches to cards, with selection, sort intent and busy state | https://peruncs.github.io/webawesome/components/pcs-data-grid/ |
+
 Each addition documents its attributes, properties, methods, events, slots and CSS parts. Additions use the same
 events and form conventions as Core, plus typed PerunCS events such as `wa-pcs-upload-progress`,
 `wa-pcs-file-reject`, `wa-pcs-crop-apply` and `wa-pcs-grid-selection-change`.

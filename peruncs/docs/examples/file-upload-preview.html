@@ -1,0 +1,28 @@
+<wa-pcs-file-upload id="photo-upload" label="Photos" accept="image/*" multiple auto></wa-pcs-file-upload>
+<wa-lightbox id="photo-previews"><div class="wa-cluster"></div></wa-lightbox>
+<script type="module">
+  const upload = document.getElementById('photo-upload');
+  const list = document.querySelector('#photo-previews > div');
+  const previews = new Map(); // by item ID
+  upload.transport = async () => ({ status: 200 }); // nothing leaves the page
+
+  upload.addEventListener('wa-pcs-upload-queue-change', ({ detail: { added, removed } }) => {
+    for (const { id, file } of added) {
+      const preview = document.createElement('wa-lightbox-item');
+      const thumbnail = new Image(96, 96);
+      preview.src = thumbnail.src = URL.createObjectURL(file);
+      thumbnail.alt = file.name;
+      thumbnail.style.objectFit = 'cover';
+      preview.append(thumbnail);
+      list.append(preview);
+      previews.set(id, preview);
+    }
+
+    for (const { id } of removed) {
+      const preview = previews.get(id);
+      preview.remove();
+      URL.revokeObjectURL(preview.src); // otherwise the page keeps the file in memory
+      previews.delete(id);
+    }
+  });
+</script>

@@ -1,164 +1,70 @@
 // Tests assert localized labels and sample names.
 // cspell:disable
 
-import { aTimeout, expect, fixture, waitUntil } from '@open-wc/testing';
-import { html, type TemplateResult } from 'lit';
+import { aTimeout, expect, fixture, oneEvent, waitUntil } from '@open-wc/testing';
+import { resetMouse, sendKeys } from '@web/test-runner-commands';
+import { html, nothing, type TemplateResult } from 'lit';
+import { waitForComponent } from '../../../../../peruncs/test/component-loaded.js';
 import type { WaPcsGridSelectionChangeEvent } from '../../events/pcs-grid-selection-change.js';
 import type { WaSortChangeEvent } from '../../events/sort-change.js';
 import { fixtures } from '../../internal/test/fixture.js';
+import { clickOnElement } from '../../internal/test/pointer-utilities.js';
+import type WaCheckbox from '../checkbox/checkbox.js';
 import type WaPcsDataGrid from './pcs-data-grid.js';
 
-interface WaCheckboxLike extends HTMLElement {
-  checked: boolean;
-  indeterminate: boolean;
-  value: string;
-}
-
 interface GridOptions {
-  rows?: number;
-  labelledBy?: string;
-  ariaLabel?: string;
-  caption?: string;
-  withHeading?: boolean;
-  withPlainTable?: boolean;
-  disabledRow?: string;
-  checkedDisabled?: boolean;
-  empty?: boolean;
+  id?: string;
+  rows?: string[];
+  disabled?: string[];
+  checked?: string[];
+  plain?: boolean;
 }
 
-function gridTemplate(options: GridOptions = {}): TemplateResult {
-  const rows = options.rows ?? 3;
-  const bodyRows = Array.from({ length: rows }, (_, index) => {
-    const id = String(index + 1);
-    const disabled = options.disabledRow === id;
-    const checked = disabled && options.checkedDisabled;
-    return html`
-      <tr data-id=${id}>
-        <td>
-          <wa-checkbox class="row-select-checkbox" value=${id} ?disabled=${disabled} ?checked=${checked}>
-            <span class="wa-visually-hidden">Select ${id}</span>
-          </wa-checkbox>
-        </td>
-        <td>Name ${id}</td>
-        <td>${index % 2 === 0 ? 'Open' : 'Closed'}</td>
-      </tr>
-    `;
-  });
-
+function gridTemplate({
+  id = 'orders',
+  rows = ['1', '2', '3'],
+  disabled = [],
+  checked = [],
+  plain = false,
+}: GridOptions = {}): TemplateResult {
   return html`
-    <section data-grid-root>
-      ${options.withHeading === false ? '' : html`<h2 id="orders-heading">Orders</h2>`}
-      <form class="data-grid-toolbar" aria-controls="orders"><input name="q" /></form>
-      <wa-pcs-data-grid id="orders" size="m" density="compact" zebra>
-        <div class="data-grid-batch-actions">
-          <span class="batch-count">Selected</span>
-          <button type="button">Remove</button>
-        </div>
-        <div class="data-grid-sort-select"><select aria-label="Sort by"></select></div>
-        <table
-          class="data-grid"
-          data-grid
-          aria-label=${options.ariaLabel ?? ''}
-          aria-labelledby=${options.labelledBy ?? ''}
-        >
-          ${options.caption
-            ? html`<caption>
-                ${options.caption}
-              </caption>`
-            : ''}
+    <section>
+      <h2>Orders</h2>
+      <wa-pcs-data-grid id=${id} ?selectable=${!plain}>
+        <div data-grid-actions><button type="button">Remove</button></div>
+        <div data-grid-sort>Sort</div>
+        <table>
           <thead>
             <tr>
-              <th>
-                <wa-checkbox class="select-all-checkbox">
-                  <span class="wa-visually-hidden">Select all</span>
-                </wa-checkbox>
-              </th>
+              ${plain ? nothing : html`<th><wa-checkbox>All</wa-checkbox></th>`}
               <th data-col="name">Name</th>
-              <th data-col="status" class="sortable" aria-sort="none">
-                <button type="button" class="sort-button" data-action="sort" data-value="status">Status</button>
-              </th>
+              <th data-col="status" aria-sort="none"><button type="button">Status</button></th>
             </tr>
           </thead>
           <tbody>
-            ${options.empty
+            ${rows.length === 0
               ? html`<tr>
-                  <td class="empty-state-cell" colspan="3">Nothing to show</td>
+                  <td colspan="3">Nothing to show</td>
                 </tr>`
-              : bodyRows}
+              : nothing}
+            ${rows.map(
+              row => html`
+                <tr data-row-id=${row}>
+                  ${plain
+                    ? nothing
+                    : html`<td>
+                        <wa-checkbox ?disabled=${disabled.includes(row)} ?checked=${checked.includes(row)}
+                          >Select ${row}</wa-checkbox
+                        >
+                      </td>`}
+                  <td>Name ${row}</td>
+                  <td><button type="button">Edit</button></td>
+                </tr>
+              `,
+            )}
           </tbody>
         </table>
       </wa-pcs-data-grid>
-      ${options.withPlainTable === false
-        ? ''
-        : html`<table id="plain-table">
-            <tbody>
-              <tr>
-                <td>Untouched</td>
-              </tr>
-            </tbody>
-          </table>`}
-      <nav aria-label="Orders pages"></nav>
-    </section>
-  `;
-}
-
-function gridTemplateFlat(): TemplateResult {
-  return html`
-    <section data-grid-root>
-      <h2 id="orders-heading">Orders</h2>
-      <form class="data-grid-toolbar" aria-controls="orders"><input name="q" /></form>
-      <wa-pcs-data-grid id="orders" size="m" density="compact" zebra>
-        <div class="data-grid-batch-actions">
-          <span class="batch-count">Selected</span>
-          <button type="button">Remove</button>
-        </div>
-        <div class="data-grid-sort-select"><select aria-label="Sort by"></select></div>
-        <table class="data-grid" data-grid aria-label="" aria-labelledby="">
-          <thead>
-            <tr>
-              <th>
-                <wa-checkbox class="select-all-checkbox">
-                  <span class="wa-visually-hidden">Select all</span>
-                </wa-checkbox>
-              </th>
-              <th data-col="name">Name</th>
-              <th data-col="status" class="sortable" aria-sort="none">
-                <button type="button" class="sort-button" data-action="sort" data-value="status">Status</button>
-              </th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr data-id="1">
-              <td>
-                <wa-checkbox class="row-select-checkbox" value="1">
-                  <span class="wa-visually-hidden">Select 1</span>
-                </wa-checkbox>
-              </td>
-              <td>Name 1</td>
-              <td>Open</td>
-            </tr>
-            <tr data-id="2">
-              <td>
-                <wa-checkbox class="row-select-checkbox" value="2">
-                  <span class="wa-visually-hidden">Select 2</span>
-                </wa-checkbox>
-              </td>
-              <td>Name 2</td>
-              <td>Closed</td>
-            </tr>
-            <tr data-id="3">
-              <td>
-                <wa-checkbox class="row-select-checkbox" value="3">
-                  <span class="wa-visually-hidden">Select 3</span>
-                </wa-checkbox>
-              </td>
-              <td>Name 3</td>
-              <td>Open</td>
-            </tr>
-          </tbody>
-        </table>
-      </wa-pcs-data-grid>
-      <nav aria-label="Orders pages"></nav>
       <table id="plain-table">
         <tbody>
           <tr>
@@ -170,557 +76,742 @@ function gridTemplateFlat(): TemplateResult {
   `;
 }
 
-function hostOf(root: Element): WaPcsDataGrid {
-  return root.querySelector('wa-pcs-data-grid') as WaPcsDataGrid;
+/** The same grid without nested templates, which the server renderer of the test harness cannot serialize. */
+const flatTemplate = () =>
+  html`<section>
+    <h2>Orders</h2>
+    <wa-pcs-data-grid selectable
+      ><table>
+        <thead>
+          <tr>
+            <th><wa-checkbox>All</wa-checkbox></th>
+            <th>Name</th>
+            <th>Status</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr data-row-id="1">
+            <td><wa-checkbox>Select 1</wa-checkbox></td>
+            <td>Name 1</td>
+            <td>Open</td>
+          </tr>
+          <tr data-row-id="2">
+            <td><wa-checkbox>Select 2</wa-checkbox></td>
+            <td>Name 2</td>
+            <td>Open</td>
+          </tr>
+          <tr data-row-id="3">
+            <td><wa-checkbox>Select 3</wa-checkbox></td>
+            <td>Name 3</td>
+            <td>Open</td>
+          </tr>
+        </tbody>
+      </table></wa-pcs-data-grid
+    >
+    <table id="plain-table">
+      <tbody>
+        <tr>
+          <td>Untouched</td>
+        </tr>
+      </tbody>
+    </table>
+  </section>`;
+
+const tableOf = (host: Element) => host.querySelector<HTMLTableElement>(':scope > table')!;
+const bodyOf = (host: Element) => tableOf(host).tBodies[0];
+const headerOf = (host: Element) => tableOf(host).querySelector<WaCheckbox>('th:first-child > wa-checkbox')!;
+const rowBoxes = (host: Element) =>
+  Array.from(tableOf(host).querySelectorAll<WaCheckbox>('tbody td:first-child > wa-checkbox'));
+const barOf = (host: Element) => host.querySelector<HTMLElement>(':scope > [data-grid-generated="select-bar"]')!;
+const barBox = (host: Element) => barOf(host).querySelector<WaCheckbox>('wa-checkbox')!;
+/** Announcements since the last call. */
+const announced = () => {
+  const entries = [...document.querySelectorAll('[role="log"] > div')];
+  entries.forEach(entry => entry.remove());
+
+  return entries.map(entry => entry.textContent);
+};
+const labelsOf = (row: Element) => Array.from(row.children).map(cell => cell.getAttribute('data-label'));
+
+/** Clicks a checkbox and waits for its `change` event, which Core sends after an update. */
+async function click(box: WaCheckbox): Promise<void> {
+  const changed = oneEvent(box, 'change');
+  box.shadowRoot!.querySelector('input')!.click();
+  await changed;
 }
 
-function tableOf(host: WaPcsDataGrid): HTMLTableElement {
-  return host.querySelector('table.data-grid') as HTMLTableElement;
-}
+/** Everything that shows the selection, so a test can compare it with the rows in one step. */
+const shown = (host: WaPcsDataGrid) => ({
+  ids: host.selectedIds,
+  marked: Array.from(host.querySelectorAll<HTMLElement>('[data-selected]')).map(row => row.dataset.rowId),
+  header: [headerOf(host).checked, headerOf(host).indeterminate],
+  bar: [barBox(host).checked, barBox(host).indeterminate],
+  state: host.matches(':state(has-selection)'),
+});
 
-function headerOf(host: WaPcsDataGrid): WaCheckboxLike {
-  return tableOf(host).querySelector('thead .select-all-checkbox') as WaCheckboxLike;
-}
-
-function rowsOf(host: WaPcsDataGrid): WaCheckboxLike[] {
-  return [...tableOf(host).querySelectorAll<WaCheckboxLike>('tbody .row-select-checkbox')];
-}
-
-function barOf(host: WaPcsDataGrid): HTMLElement {
-  return tableOf(host).previousElementSibling as HTMLElement;
-}
-
-function statusOf(host: WaPcsDataGrid): HTMLElement | null {
-  return tableOf(host).nextElementSibling as HTMLElement | null;
-}
-
-function checkboxOf(element: Element): WaCheckboxLike {
-  return element as WaCheckboxLike;
-}
-
-function clickCheckbox(element: Element): void {
-  const input = element.shadowRoot?.querySelector<HTMLInputElement>('input[type="checkbox"]');
-
-  if (input) {
-    input.click();
-  } else {
-    (element as HTMLElement).click();
-  }
-}
-
-function selectedIdsOf(events: Event[]): string[][] {
-  return events.map(event => (event as WaPcsGridSelectionChangeEvent).detail.selectedIds);
-}
-
-async function settle(ms = 30): Promise<void> {
-  await aTimeout(ms);
-}
+const none = { ids: [], marked: [], header: [false, false], bar: [false, false], state: false };
 
 async function ready(host: WaPcsDataGrid): Promise<void> {
-  await customElements.whenDefined('wa-pcs-data-grid');
-  await customElements.whenDefined('wa-checkbox');
   await host.updateComplete;
-  await settle(60);
+  await Promise.all(Array.from(host.querySelectorAll<WaCheckbox>('wa-checkbox')).map(box => box.updateComplete));
 }
+
+async function render(template: TemplateResult): Promise<WaPcsDataGrid> {
+  const root = await fixture<HTMLElement>(template);
+  const host = (root.matches('wa-pcs-data-grid') ? root : root.querySelector('wa-pcs-data-grid')) as WaPcsDataGrid;
+  await ready(host);
+
+  return host;
+}
+
+function selections(host: WaPcsDataGrid): string[][] {
+  const seen: string[][] = [];
+  host.addEventListener('wa-pcs-grid-selection-change', event =>
+    seen.push((event as WaPcsGridSelectionChangeEvent).detail.selectedIds),
+  );
+
+  return seen;
+}
+
+/** Lets mutation observers run. */
+const observed = () => aTimeout(0);
+
+waitForComponent('wa-pcs-data-grid');
 
 for (const fixture of fixtures) {
   describe(`wa-pcs-data-grid with "${fixture.type}" rendering`, () => {
-    it('enhances semantics, accessible name, card labels and layout', async () => {
-      const wrapper = await fixture<HTMLElement>(gridTemplateFlat());
-      const host = hostOf(wrapper);
-      const table = tableOf(host);
+    it('adds roles, an accessible name, card labels and a layout', async () => {
+      const wrapper = await fixture<HTMLElement>(flatTemplate());
+      const host = wrapper.querySelector<WaPcsDataGrid>('wa-pcs-data-grid')!;
       await ready(host);
+      const table = tableOf(host);
 
-      expect(host).to.be.instanceOf(customElements.get('wa-pcs-data-grid')!);
       expect(table.getAttribute('role')).to.equal('table');
-      expect(table.querySelector('thead')!.getAttribute('role')).to.equal('rowgroup');
-      expect(table.querySelector('tbody')!.getAttribute('role')).to.equal('rowgroup');
-      expect(table.querySelector('tbody tr')!.getAttribute('role')).to.equal('row');
-      expect([...table.querySelectorAll('thead th')].map(th => th.getAttribute('scope'))).to.deep.equal([
-        'col',
-        'col',
-        'col',
-      ]);
-      expect(table.querySelector('tbody td')!.getAttribute('role')).to.equal('cell');
+      expect(table.tHead!.getAttribute('role')).to.equal('rowgroup');
+      expect(table.rows[1].getAttribute('role')).to.equal('row');
+      expect(table.rows[0].cells[1].getAttribute('scope')).to.equal('col');
+      expect(table.rows[1].cells[0].getAttribute('role')).to.equal('cell');
       expect(table.getAttribute('aria-label')).to.equal('Orders');
-      expect(table.querySelector<HTMLElement>('tbody td')!.getAttribute('data-label')).to.equal('Select all');
-      expect(
-        [...table.querySelectorAll<HTMLElement>('tbody tr:first-child td')].map(td => td.getAttribute('data-label')),
-      ).to.deep.equal(['Select all', 'Name', 'Status']);
-      expect(table.dataset.layout).to.equal('table');
+      expect(labelsOf(table.rows[1])).to.deep.equal(['Select', 'Name', 'Status']);
       expect(host.layout).to.equal('table');
-      expect(table.classList.contains('has-bulk-selection')).to.equal(true);
-      expect(host.querySelector('.data-grid-selectbar')).to.exist;
-      expect(host.querySelector('.data-grid-selectbar')!.textContent).to.contain('Select all');
       expect(wrapper.querySelector('#plain-table')!.hasAttribute('role')).to.equal(false);
-      expect(host.querySelector('[data-grid-root]')).to.equal(null);
     });
 
-    it('selects rows, drives select-all and announces the count with one event per change', async () => {
-      const wrapper = await fixture<HTMLElement>(gridTemplateFlat());
-      const host = hostOf(wrapper);
-      const table = tableOf(host);
+    it('selects rows with one event per change', async () => {
+      const wrapper = await fixture<HTMLElement>(flatTemplate());
+      const host = wrapper.querySelector<WaPcsDataGrid>('wa-pcs-data-grid')!;
       await ready(host);
-      const events: Event[] = [];
-      host.addEventListener('wa-pcs-grid-selection-change', event => events.push(event));
-      const rows = rowsOf(host);
-      const header = headerOf(host);
-      const status = statusOf(host)!;
+      const events = selections(host);
+      announced();
 
-      clickCheckbox(rows[0]);
-      await waitUntil(() => events.length === 1);
-      expect(selectedIdsOf(events)).to.deep.equal([['1']]);
-      expect(header.indeterminate).to.equal(true);
-      expect(header.checked).to.equal(false);
-      expect(status.textContent).to.equal('1 selected');
-      expect(events[0].bubbles).to.equal(true);
-      expect(events[0].composed).to.equal(true);
+      await click(rowBoxes(host)[0]);
+      expect(events).to.deep.equal([['1']]);
+      expect(shown(host)).to.deep.equal({
+        ids: ['1'],
+        marked: ['1'],
+        header: [false, true],
+        bar: [false, true],
+        state: true,
+      });
+      expect(announced()).to.deep.equal(['1 selected']);
 
-      clickCheckbox(header);
-      await waitUntil(() => events.length === 2);
-      expect(selectedIdsOf(events)[1]).to.deep.equal(['1', '2', '3']);
-      expect(header.checked).to.equal(true);
-      expect(header.indeterminate).to.equal(false);
-      expect(status.textContent).to.equal('3 selected');
-      expect(rows.every(row => checkboxOf(row).checked === true)).to.equal(true);
+      await click(headerOf(host));
+      expect(events[1]).to.deep.equal(['1', '2', '3']);
+      expect(announced()).to.deep.equal(['3 selected']);
 
-      clickCheckbox(header);
-      await waitUntil(() => events.length === 3);
-      expect(selectedIdsOf(events)[2]).to.deep.equal([]);
-      expect(rows.every(row => checkboxOf(row).checked === false)).to.equal(true);
-      expect(status.textContent).to.equal('None selected');
-      expect(table.classList.contains('has-bulk-selection')).to.equal(true);
+      await click(headerOf(host));
+      expect(events[2]).to.deep.equal([]);
+      expect(shown(host)).to.deep.equal(none);
+      expect(announced()).to.deep.equal(['None selected']);
+      expect(events).to.have.length(3);
     });
   });
 }
 
-describe('wa-pcs-data-grid interactions', () => {
-  it('supports the selectbar, selector-cell padding clicks and disabled rows', async () => {
-    const wrapper = await fixture<HTMLElement>(gridTemplate({ disabledRow: '2', checkedDisabled: true }));
-    const host = hostOf(wrapper);
-    await ready(host);
-    const events: Event[] = [];
-    host.addEventListener('wa-pcs-grid-selection-change', event => events.push(event));
-    const table = tableOf(host);
-    const rows = rowsOf(host);
-    const header = headerOf(host);
-    const bar = barOf(host);
+describe('wa-pcs-data-grid selection', () => {
+  it('skips disabled rows, and the select bar and cell padding select too', async () => {
+    const host = await render(gridTemplate({ disabled: ['2'], checked: ['2'] }));
+    const events = selections(host);
+    expect(shown(host)).to.deep.equal(none);
 
-    expect(selectedIdsOf(events)).to.deep.equal([]);
-    expect(host.selectedIds).to.deep.equal([]);
-    expect(header.checked).to.equal(false);
-    expect(header.indeterminate).to.equal(false);
+    await click(barBox(host));
+    expect(events).to.deep.equal([['1', '3']]);
+    expect(headerOf(host).checked).to.equal(true);
 
-    const barCheckbox = bar.querySelector('wa-checkbox') as WaCheckboxLike;
-    clickCheckbox(barCheckbox);
-    await waitUntil(() => events.length === 1);
-    expect(selectedIdsOf(events)).to.deep.equal([['1', '3']]);
-    expect(checkboxOf(rows[1]).checked).to.equal(true);
-    expect(rows[1].hasAttribute('disabled')).to.equal(true);
-    expect(header.checked).to.equal(true);
-    expect(barCheckbox).to.have.property('checked', true);
-    expect(statusOf(host)!.textContent).to.equal('2 selected');
-
-    clickCheckbox(barCheckbox);
-    await waitUntil(() => events.length === 2);
-    expect(selectedIdsOf(events)[1]).to.deep.equal([]);
-
-    const firstCell = table.querySelector<HTMLElement>('tbody tr:first-child td')!;
-    firstCell.click();
-    await waitUntil(() => events.length === 3);
-    expect(selectedIdsOf(events)[2]).to.deep.equal(['1']);
-    expect(checkboxOf(rows[0]).checked).to.equal(true);
-
-    // Clicking the checkbox itself is not treated as a padding click.
-    firstCell.click();
-    await waitUntil(() => events.length === 4);
-    expect(selectedIdsOf(events)[3]).to.deep.equal([]);
+    await click(barBox(host));
+    bodyOf(host).rows[0].cells[0].click();
+    bodyOf(host).rows[1].cells[0].click();
+    expect(events.slice(1)).to.deep.equal([[], ['1']]);
   });
 
-  it('restores and clears selection programmatically without events and ignores disabled rows', async () => {
-    const wrapper = await fixture<HTMLElement>(gridTemplate({ disabledRow: '2' }));
-    const host = hostOf(wrapper);
-    await ready(host);
-    const events: Event[] = [];
-    host.addEventListener('wa-pcs-grid-selection-change', event => events.push(event));
-    const rows = rowsOf(host);
-    const header = headerOf(host);
-    const bar = barOf(host);
-    const barCheckbox = bar.querySelector('wa-checkbox') as WaCheckboxLike;
+  it('changes the selection silently through selectedIds and clearSelection()', async () => {
+    const host = await render(gridTemplate({ disabled: ['2'] }));
+    const events = selections(host);
+    announced();
 
     host.selectedIds = ['2', '3', 'missing'];
-    await settle();
-    expect(events).to.have.length(0);
-    expect(checkboxOf(rows[1]).checked).to.equal(false);
-    expect(checkboxOf(rows[2]).checked).to.equal(true);
-    expect(host.selectedIds).to.deep.equal(['3']);
-    expect(header.indeterminate).to.equal(true);
-    expect(barCheckbox).to.have.property('indeterminate', true);
-
-    host.selectedIds = ['1', '2'];
-    await settle();
-    expect(host.selectedIds).to.deep.equal(['1']);
-    expect(checkboxOf(rows[0]).checked).to.equal(true);
-    expect(checkboxOf(rows[1]).checked).to.equal(false);
-    expect(checkboxOf(rows[2]).checked).to.equal(false);
-    expect(events).to.have.length(0);
+    expect(shown(host)).to.deep.equal({
+      ids: ['3'],
+      marked: ['3'],
+      header: [false, true],
+      bar: [false, true],
+      state: true,
+    });
 
     host.clearSelection();
-    await settle();
-    expect(host.selectedIds).to.deep.equal([]);
+    expect(shown(host)).to.deep.equal(none);
     expect(events).to.have.length(0);
-    expect(header.indeterminate).to.equal(false);
-    expect(header.checked).to.equal(false);
-    expect(statusOf(host)?.textContent ?? '').to.equal('');
+    expect(announced()).to.deep.equal([]);
   });
 
-  it('hides select-all controls for empty or non-selectable grids and keeps header cells over records', async () => {
-    const emptyWrapper = await fixture<HTMLElement>(gridTemplate({ empty: true }));
-    const emptyHost = hostOf(emptyWrapper);
-    await ready(emptyHost);
-    const emptyTable = tableOf(emptyHost);
-    const emptyHeader = headerOf(emptyHost);
-    const emptyHeaderCell = emptyHeader.closest('th')!;
+  it('reconciles checkbox property writes on refresh()', async () => {
+    const host = await render(gridTemplate());
+    const [first, second, third] = rowBoxes(host);
 
-    expect(emptyHeader.hidden).to.equal(true);
-    expect(emptyHeaderCell.hasAttribute('hidden')).to.equal(true);
-    expect((emptyTable.previousElementSibling as HTMLElement).hidden).to.equal(true);
-    expect(emptyTable.querySelector<HTMLElement>('.empty-state-cell')!.hasAttribute('data-label')).to.equal(false);
+    first.checked = true;
+    second.checked = true;
+    third.disabled = true;
+    host.refresh();
+    expect(shown(host)).to.deep.equal({
+      ids: ['1', '2'],
+      marked: ['1', '2'],
+      header: [true, false],
+      bar: [true, false],
+      state: true,
+    });
 
-    emptyWrapper.remove();
-
-    const disabledWrapper = await fixture<HTMLElement>(gridTemplate({ rows: 1, disabledRow: '1' }));
-    const disabledHost = hostOf(disabledWrapper);
-    await ready(disabledHost);
-    const disabledTable = tableOf(disabledHost);
-    const disabledHeader = headerOf(disabledHost);
-    const disabledHeaderCell = disabledHeader.closest('th')!;
-
-    expect(disabledHeader.hidden).to.equal(true);
-    expect(disabledHeaderCell.hasAttribute('hidden')).to.equal(false);
-    expect((disabledTable.previousElementSibling as HTMLElement).hidden).to.equal(true);
+    first.disabled = true;
+    host.refresh();
+    expect(host.selectedIds).to.deep.equal(['2']);
+    expect(bodyOf(host).rows[0].hasAttribute('data-selected')).to.equal(false);
   });
 
-  it('switches between table and card layouts', async () => {
-    const wrapper = await fixture<HTMLElement>(gridTemplate());
-    const host = hostOf(wrapper);
+  it('follows a form reset, and ignores one that is cancelled', async () => {
+    const form = await fixture<HTMLFormElement>(html`<form>${gridTemplate({ checked: ['2'] })}</form>`);
+    const host = form.querySelector<WaPcsDataGrid>('wa-pcs-data-grid')!;
     await ready(host);
+    const initial = shown(host);
+    const events = selections(host);
+    expect(initial.ids).to.deep.equal(['2']);
+
+    host.selectedIds = ['1', '2', '3'];
+    form.addEventListener('reset', event => event.preventDefault(), { once: true });
+    form.reset();
+    await aTimeout(5);
+    expect(host.selectedIds).to.deep.equal(['1', '2', '3']);
+    expect(headerOf(host).checked).to.equal(true);
+
+    form.reset();
+    await aTimeout(5);
+    expect(shown(host)).to.deep.equal(initial);
+    expect(events).to.have.length(0);
+  });
+
+  it('keeps a select-all click that comes together with new rows', async () => {
+    const host = await render(gridTemplate({ rows: ['1'] }));
+    const events = selections(host);
+
+    bodyOf(host).insertAdjacentHTML('beforeend', '<tr data-row-id="2"><td><wa-checkbox></wa-checkbox></td></tr>');
+    await click(headerOf(host));
+    expect(events).to.deep.equal([['1', '2']]);
+  });
+
+  it('follows replaced rows', async () => {
+    const host = await render(gridTemplate());
+    host.selectedIds = ['1', '2', '3'];
+
+    bodyOf(host).innerHTML =
+      '<tr data-row-id="1"><td><wa-checkbox checked></wa-checkbox></td><td>A</td><td>B</td></tr>' +
+      '<tr data-row-id="9"><td><wa-checkbox></wa-checkbox></td><td>C</td><td>D</td></tr>';
+    await observed();
+    expect(shown(host).ids).to.deep.equal(['1']);
+    expect(shown(host).marked).to.deep.equal(['1']);
+    expect(headerOf(host).indeterminate).to.equal(true);
+  });
+
+  it('drops the selection and its controls when selectable is removed', async () => {
+    const host = await render(gridTemplate());
+    host.selectedIds = ['1'];
+
+    host.selectable = false;
+    await host.updateComplete;
+    expect(host.selectedIds).to.deep.equal([]);
+    expect(host.matches(':state(has-selection)')).to.equal(false);
+    expect(host.querySelectorAll('[data-selected], [data-grid-generated]')).to.have.length(0);
+  });
+
+  it('hides select-all when no row can be selected', async () => {
+    const empty = await render(gridTemplate({ rows: [] }));
+    expect(headerOf(empty).parentElement!.hidden).to.equal(true);
+    expect(barOf(empty).hidden).to.equal(true);
+    expect(bodyOf(empty).rows[0].cells[0].hasAttribute('data-label')).to.equal(false);
+
+    const disabled = await render(gridTemplate({ rows: ['1'], disabled: ['1'] }));
+    expect(headerOf(disabled).hidden).to.equal(true);
+    expect(headerOf(disabled).parentElement!.hidden).to.equal(false);
+  });
+});
+
+describe('wa-pcs-data-grid markup', () => {
+  it('repairs patched markup and labels new rows', async () => {
+    const host = await render(gridTemplate());
     const table = tableOf(host);
 
-    host.style.inlineSize = '320px';
-    await waitUntil(() => table.dataset.layout === 'cards', 'layout switches to cards');
-    expect(host.layout).to.equal('cards');
-    const bar = barOf(host);
-    expect(getComputedStyle(bar).display).to.equal('flex');
+    for (const element of Array.from(table.querySelectorAll('[role]'))) {
+      ['role', 'data-label', 'scope'].forEach(name => element.removeAttribute(name));
+    }
 
-    host.style.inlineSize = '700px';
-    await waitUntil(() => table.dataset.layout === 'table', 'layout switches to table');
-    expect(host.layout).to.equal('table');
-    await settle();
-    expect(getComputedStyle(bar).display).to.equal('none');
+    bodyOf(host).insertAdjacentHTML(
+      'beforeend',
+      '<tr data-row-id="4"><td></td><td>D</td><td data-label="Own">E</td></tr>',
+    );
+    await observed();
+    expect(table.rows[0].cells[0].getAttribute('scope')).to.equal('col');
+    expect(labelsOf(table.rows[1])).to.deep.equal(['Select', 'Name', 'Status']);
+    expect(labelsOf(table.rows[4])).to.deep.equal(['Select', 'Name', 'Own']);
   });
 
-  it('applies the busy lock to row parts and preserves external inert subtrees', async () => {
-    const wrapper = await fixture<HTMLElement>(gridTemplate());
-    const host = hostOf(wrapper);
-    await ready(host);
+  it('updates card labels when the text node of a header changes', async () => {
+    const host = await render(gridTemplate({ plain: true }));
     const table = tableOf(host);
-    const tbody = table.querySelector('tbody')!;
-    const header = headerOf(host);
-    const bar = barOf(host);
-    const batch = host.querySelector<HTMLElement>('.data-grid-batch-actions')!;
-    const sortSelect = host.querySelector<HTMLElement>('.data-grid-sort-select')!;
-    const events: Event[] = [];
-    host.addEventListener('wa-sort-change', event => events.push(event));
-    const button = document.createElement('button');
-    button.textContent = 'Row action';
-    tbody.querySelector('td:last-child')!.append(button);
-    button.focus();
-    expect(document.activeElement).to.equal(button);
 
-    sortSelect.inert = true;
+    table.rows[0].cells[0].firstChild!.nodeValue = 'Customer';
+    await observed();
+    expect(labelsOf(table.rows[1])).to.deep.equal(['Customer', 'Status']);
+  });
+
+  it('updates the texts that it worked out and keeps those of the page', async () => {
+    const host = await render(gridTemplate({ plain: true }));
+    const table = tableOf(host);
+    const [name, status] = [...table.rows[1].cells];
+    const rename = async (caption: string) => {
+      table.createCaption().textContent = caption;
+      await observed();
+
+      return table.getAttribute('aria-label');
+    };
+
+    expect(await rename('Customers')).to.equal('Customers');
+    expect(await rename('Suppliers')).to.equal('Suppliers');
+    table.setAttribute('aria-labelledby', 'plain-table');
+    expect(await rename('Partners'), 'named by another element').to.equal(null);
+    table.removeAttribute('aria-labelledby');
+    expect(await rename('Partners')).to.equal('Partners');
+    table.setAttribute('aria-label', 'All partners');
+    expect(await rename('Customers'), 'named by the page').to.equal('All partners');
+
+    name.dataset.label = 'Supplier ID';
+    table.tHead!.rows[0].cells[0].textContent = 'Account';
+    table.tHead!.rows[0].cells[1].textContent = 'State';
+    await observed();
+    expect([name.dataset.label, status.dataset.label]).to.deep.equal(['Supplier ID', 'State']);
+    delete name.dataset.label;
+    await observed();
+    expect(name.dataset.label, 'removed by the page').to.equal('Account');
+
+    // A copy, for example from a template, still knows which texts the grid wrote.
+    table.replaceWith(table.cloneNode(true));
+    tableOf(host).tHead!.rows[0].cells[1].textContent = 'Phase';
+    await observed();
+    expect(labelsOf(tableOf(host).rows[1])).to.deep.equal(['Account', 'Phase']);
+  });
+
+  it('removes its labels from a row that no longer has the cells of the header', async () => {
+    const host = await render(gridTemplate({ plain: true }));
+    const [first, second] = tableOf(host).tBodies[0].rows;
+    second.cells[0].dataset.label = 'Own';
+
+    for (const row of [first, second]) {
+      row.cells[1].remove();
+      row.cells[0].colSpan = 2;
+    }
+
+    await observed();
+    expect([first, second].map(labelsOf)).to.deep.equal([[null], ['Own']]);
+    first.cells[0].colSpan = 1;
+    first.insertCell();
+    await observed();
+    expect(labelsOf(first), 'a normal row again').to.deep.equal(['Name', 'Status']);
+  });
+
+  it('settles after a change instead of reacting to its own writes', async () => {
+    const host = await render(gridTemplate());
+    let refreshes = 0;
+    const refresh = host.refresh.bind(host);
+    host.refresh = () => {
+      refreshes += 1;
+      refresh();
+    };
+
+    bodyOf(host).rows[0].remove();
+    await aTimeout(50);
+    expect(refreshes).to.equal(1);
+
+    await click(rowBoxes(host)[0]);
+    await aTimeout(50);
+    expect(refreshes, 'selecting a row reads no structure').to.equal(1);
+  });
+
+  it('owns only its first table child', async () => {
+    const host = await render(gridTemplate());
+    const cell = bodyOf(host).rows[0].cells[1];
+    cell.innerHTML =
+      '<table><tbody><tr data-row-id="x"><td><wa-checkbox checked></wa-checkbox></td></tr></tbody></table>';
+    host.insertAdjacentHTML(
+      'beforeend',
+      '<table id="second"><tbody><tr data-row-id="y"><td>B</td></tr></tbody></table>',
+    );
+    await observed();
+
+    expect(host.selectedIds).to.deep.equal([]);
+    expect(cell.querySelector('table')!.hasAttribute('role')).to.equal(false);
+    expect(host.querySelector('#second')!.hasAttribute('role')).to.equal(false);
+  });
+
+  it('moves its controls to a replacement table', async () => {
+    const host = await render(gridTemplate());
     host.busy = true;
     await host.updateComplete;
-    await settle(10);
+    const replacement = document.createElement('table');
+    replacement.innerHTML = '<thead><tr><th>Name</th></tr></thead><tbody><tr><td>B</td></tr></tbody>';
+    tableOf(host).replaceWith(replacement);
+    await observed();
 
-    expect(table.getAttribute('aria-busy')).to.equal('true');
-    expect(tbody.inert).to.equal(true);
-    expect(tbody.hasAttribute('data-grid-inert')).to.equal(true);
-    expect(header.inert).to.equal(true);
-    expect(bar.inert).to.equal(true);
-    expect(batch.inert).to.equal(true);
-    expect(sortSelect.inert).to.equal(true);
-    expect(sortSelect.hasAttribute('data-grid-inert')).to.equal(false);
-    expect(tbody.contains(document.activeElement)).to.equal(false);
+    expect(replacement.getAttribute('aria-busy')).to.equal('true');
+    expect(replacement.previousElementSibling).to.equal(barOf(host));
+    expect(host.querySelectorAll('[data-grid-generated]')).to.have.length(1);
+  });
 
-    (table.querySelector('.sort-button') as HTMLButtonElement).click();
-    expect(events).to.have.length(1);
-    expect((events[0] as WaSortChangeEvent).detail.sort).to.deep.equal([{ id: 'status', desc: false }]);
+  it('keeps a nested grid independent in state and style', async () => {
+    const outer = await render(gridTemplate({ id: 'outer' }));
+    bodyOf(outer).rows[0].cells[1].append(await render(gridTemplate({ id: 'inner', rows: ['a'] })));
+    const inner = outer.querySelector<WaPcsDataGrid>('#inner')!;
+    inner.style.inlineSize = '700px';
+    outer.style.inlineSize = '320px';
+    await waitUntil(() => outer.layout === 'cards' && inner.layout === 'table');
+
+    const outerEvents: Event[] = [];
+    outer.addEventListener('wa-pcs-grid-selection-change', event => {
+      if (event.target === outer) {
+        outerEvents.push(event);
+      }
+    });
+    await click(rowBoxes(inner)[0]);
+    const actions = (grid: Element) => getComputedStyle(grid.querySelector(':scope > [data-grid-actions]')!).display;
+
+    expect(inner.selectedIds).to.deep.equal(['a']);
+    expect(outer.selectedIds).to.deep.equal([]);
+    expect(outerEvents).to.have.length(0);
+    expect([actions(inner), actions(outer)]).to.deep.equal(['flex', 'none']);
+    expect(getComputedStyle(tableOf(inner)).display).to.equal('table');
+    expect(getComputedStyle(tableOf(outer)).display).to.equal('block');
+  });
+
+  it('prefers the caption over the nearest heading and treats a body th as a row header', async () => {
+    const host = await render(html`
+      <section>
+        <h2>Orders</h2>
+        <wa-pcs-data-grid>
+          <table>
+            <caption>
+              Invoice lines
+            </caption>
+            <tbody>
+              <tr>
+                <th>A</th>
+                <td>Open</td>
+              </tr>
+            </tbody>
+          </table>
+        </wa-pcs-data-grid>
+      </section>
+    `);
+    expect(tableOf(host).getAttribute('aria-label')).to.equal('Invoice lines');
+    expect(bodyOf(host).rows[0].cells[0].getAttribute('role')).to.equal('rowheader');
+    expect(bodyOf(host).rows[0].cells[0].getAttribute('scope')).to.equal('row');
+  });
+});
+
+describe('wa-pcs-data-grid behavior', () => {
+  it('switches between the table and card layouts', async () => {
+    const host = await render(gridTemplate());
+
+    host.style.inlineSize = '320px';
+    await waitUntil(() => host.layout === 'cards');
+    expect(getComputedStyle(barOf(host)).display).to.equal('flex');
+    expect(getComputedStyle(host.querySelector('[data-grid-sort]')!).display).to.equal('block');
+
+    host.style.inlineSize = '700px';
+    await waitUntil(() => host.layout === 'table');
+    expect(getComputedStyle(barOf(host)).display).to.equal('none');
+
+    host.style.inlineSize = '320px';
+    await waitUntil(() => host.layout === 'cards');
+    tableOf(host).remove();
+    await observed();
+    expect([host.layout, host.matches(':state(cards)')], 'without a table').to.deep.equal(['table', false]);
+  });
+
+  it('asks for the next sort direction without changing the header', async () => {
+    const host = await render(gridTemplate());
+    const sorts: unknown[] = [];
+    host.addEventListener('wa-sort-change', event => sorts.push(...(event as WaSortChangeEvent).detail.sort));
+    const header = tableOf(host).querySelector('th[aria-sort]')!;
+
+    for (const direction of ['none', 'ascending', 'descending']) {
+      header.setAttribute('aria-sort', direction);
+      header.querySelector('button')!.click();
+      expect(header.getAttribute('aria-sort')).to.equal(direction);
+    }
+
+    expect(sorts).to.deep.equal([
+      { id: 'status', desc: false },
+      { id: 'status', desc: true },
+      { id: 'status', desc: false },
+    ]);
+  });
+
+  it('locks row controls while busy and leaves parts that others made inert', async () => {
+    const host = await render(gridTemplate());
+    const actions = host.querySelector<HTMLElement>('[data-grid-actions]')!;
+    actions.inert = true;
+
+    host.busy = true;
+    await host.updateComplete;
+    expect(tableOf(host).getAttribute('aria-busy')).to.equal('true');
+    expect([bodyOf(host), headerOf(host), barOf(host)].map(part => part.inert)).to.deep.equal([true, true, true]);
 
     host.busy = false;
     await host.updateComplete;
-    await settle(10);
-    expect(table.getAttribute('aria-busy')).to.equal('false');
-    expect(tbody.inert).to.equal(false);
-    expect(tbody.hasAttribute('data-grid-inert')).to.equal(false);
-    expect(header.inert).to.equal(false);
-    expect(bar.inert).to.equal(false);
-    expect(batch.inert).to.equal(false);
-    expect(sortSelect.inert).to.equal(true);
+    expect(tableOf(host).getAttribute('aria-busy')).to.equal('false');
+    expect([bodyOf(host), headerOf(host), barOf(host)].map(part => part.inert)).to.deep.equal([false, false, false]);
+    expect(actions.inert).to.equal(true);
   });
 
-  it('emits sort intent from the current aria-sort or class state without changing markup', async () => {
-    const wrapper = await fixture<HTMLElement>(gridTemplate());
-    const host = hostOf(wrapper);
-    await ready(host);
-    const events: WaSortChangeEvent[] = [];
-    host.addEventListener('wa-sort-change', event => events.push(event as WaSortChangeEvent));
-    const headerCell = tableOf(host).querySelector('th.sortable')!;
-    const button = headerCell.querySelector<HTMLButtonElement>('.sort-button')!;
+  it('releases what it locked when the table, a part of it or the grid leaves while busy', async () => {
+    const isFree = (table: HTMLTableElement) =>
+      !table.querySelector('[inert], [data-grid-inert]') && table.getAttribute('aria-busy') !== 'true';
 
-    button.click();
-    expect(events.map(event => event.detail.sort)).to.deep.equal([[{ id: 'status', desc: false }]]);
-    expect(headerCell.getAttribute('aria-sort')).to.equal('none');
-    expect(headerCell.classList.contains('asc')).to.equal(false);
+    for (const leave of ['table', 'body', 'grid'] as const) {
+      const host = await render(gridTemplate());
+      const page = host.parentElement!;
+      const table = tableOf(host);
+      const body = bodyOf(host);
+      const locked = headerOf(host);
+      host.busy = true;
+      await host.updateComplete;
+      expect(body.inert).to.equal(true);
 
-    headerCell.classList.add('asc');
-    headerCell.setAttribute('aria-sort', 'ascending');
-    button.click();
-    expect(events.map(event => event.detail.sort)[1]).to.deep.equal([{ id: 'status', desc: true }]);
+      if (leave === 'body') {
+        body.replaceWith(body.cloneNode(true));
+        await observed();
+        expect(body.inert, 'the old body').to.equal(false);
+        expect(bodyOf(host).inert, 'the new body').to.equal(true);
+        const copy = table.cloneNode(true);
+        host.busy = false;
+        await host.updateComplete;
+        expect(bodyOf(host).inert, 'the new body afterwards').to.equal(false);
+        table.replaceWith(copy);
+        await observed();
+        expect(isFree(tableOf(host)), 'a copy of the locked table').to.equal(true);
+        continue;
+      }
 
-    headerCell.classList.remove('asc');
-    headerCell.classList.add('desc');
-    headerCell.setAttribute('aria-sort', 'descending');
-    button.click();
-    expect(events.map(event => event.detail.sort)[2]).to.deep.equal([{ id: 'status', desc: false }]);
+      if (leave === 'table') {
+        page.append(table);
+      } else {
+        host.remove();
+      }
 
-    headerCell.setAttribute('data-col', 'state');
-    button.click();
-    expect(events.map(event => event.detail.sort)[3]).to.deep.equal([{ id: 'state', desc: false }]);
+      await observed();
+      expect(isFree(table), `${leave} left`).to.equal(true);
+      expect(locked.inert).to.equal(false);
+      host.busy = false;
+      await host.updateComplete;
+      expect(isFree(table), `${leave} left and busy ended`).to.equal(true);
+    }
   });
 
-  it('repairs patched markup, enhances new rows and ignores nested tables', async () => {
-    const wrapper = await fixture<HTMLElement>(gridTemplate());
-    const host = hostOf(wrapper);
-    await ready(host);
-    const table = tableOf(host);
-    const tbody = table.querySelector('tbody')!;
+  it('releases every lock that came with a copied table, except those of the page and of a nested grid', async () => {
+    const source = await render(gridTemplate());
+    source.busy = true;
+    await source.updateComplete;
 
-    for (const element of table.querySelectorAll('[role], [data-label], [scope]')) {
-      element.removeAttribute('role');
-      element.removeAttribute('data-label');
-      element.removeAttribute('scope');
+    for (const isBusy of [false, true]) {
+      const host = await render(gridTemplate({ plain: true }));
+      const nested = await render(gridTemplate({ plain: true }));
+      nested.busy = true;
+      host.busy = isBusy;
+      await Promise.all([host.updateComplete, nested.updateComplete]);
+
+      const copy = tableOf(source).cloneNode(true) as HTMLTableElement;
+      const [row, other] = copy.tBodies[0].rows;
+      row.cells[2].append(nested);
+      other.inert = true;
+      tableOf(host).replaceWith(copy);
+      await observed();
+
+      const state = () => [headerOf(host), bodyOf(host), bodyOf(nested), other].map(element => element.inert);
+      expect(state(), `busy: ${isBusy}`).to.deep.equal([false, isBusy, true, true]);
+      host.selectable = true;
+      await host.updateComplete;
+      expect(state(), `busy: ${isBusy}, selectable`).to.deep.equal([isBusy, isBusy, true, true]);
+    }
+  });
+
+  it('locks and releases actions whose attribute changes while busy', async () => {
+    const host = await render(gridTemplate());
+    const button = document.createElement('button');
+    host.append(button);
+    host.busy = true;
+    await host.updateComplete;
+    expect(button.inert).to.equal(false);
+
+    for (const isAction of [true, false]) {
+      button.toggleAttribute('data-grid-actions', isAction);
+      await observed();
+      expect(button.inert, `action: ${isAction}`).to.equal(isAction);
+    }
+  });
+
+  it('keeps a table locked that moves between two busy grids, whichever notices it first', async () => {
+    let from = await render(gridTemplate({ id: 'first' }));
+    let to = await render(gridTemplate({ id: 'second' }));
+    const table = tableOf(from);
+    const body = table.tBodies[0];
+    const state = () => [table.getAttribute('aria-busy'), body.inert, headerOf(table.parentElement!).inert];
+    tableOf(to).remove();
+    from.busy = true;
+    to.busy = true;
+    await Promise.all([from.updateComplete, to.updateComplete]);
+
+    // The grids react in the order in which they were created, so each case runs in both directions.
+    for (const isExplicit of [true, true, false, false]) {
+      to.append(table);
+
+      if (isExplicit) {
+        to.refresh();
+        expect(state(), 'at once').to.deep.equal(['true', true, true]);
+      }
+
+      await observed();
+      expect(state(), 'after both reacted').to.deep.equal(['true', true, true]);
+      [from, to] = [to, from];
     }
 
-    await settle(50);
-    expect(table.getAttribute('role')).to.equal('table');
-    expect(table.querySelector('tbody td')!.getAttribute('data-label')).to.equal('Select all');
-    expect(table.querySelector('thead th')!.getAttribute('scope')).to.equal('col');
-
-    tbody.insertAdjacentHTML(
-      'beforeend',
-      `<tr data-id="4"><td><wa-checkbox class="row-select-checkbox" value="4">Select 4</wa-checkbox></td><td>Name 4</td><td>Open</td></tr>`,
-    );
-    await settle(50);
-    const added = tbody.lastElementChild!;
-    expect(added.getAttribute('role')).to.equal('row');
-    expect(added.children[1].getAttribute('data-label')).to.equal('Name');
-    expect(added.children[0].getAttribute('role')).to.equal('cell');
-
-    table.querySelector('thead th[data-col="name"]')!.textContent = 'Full name';
-    await settle(50);
-    expect(added.children[1].getAttribute('data-label')).to.equal('Full name');
-
-    const firstCell = tbody.querySelector('td')!;
-    firstCell.insertAdjacentHTML(
-      'beforeend',
-      '<table id="inner"><tbody><tr><td><wa-checkbox class="row-select-checkbox" value="inner" checked>Inner</wa-checkbox></td></tr></tbody></table>',
-    );
-    await settle(50);
-    const inner = firstCell.querySelector('#inner')!;
-    expect(inner.hasAttribute('role')).to.equal(false);
-    expect(inner.querySelector('tr')!.hasAttribute('role')).to.equal(false);
-    expect(inner.querySelector('td')!.hasAttribute('data-label')).to.equal(false);
-    expect(headerOf(host).checked).to.equal(false);
-    expect(host.selectedIds).to.deep.equal([]);
+    to.busy = false;
+    await to.updateComplete;
+    expect(state(), 'the grid without it ends').to.deep.equal(['true', true, true]);
+    to.append(table);
+    to.refresh();
+    await observed();
+    expect(state(), 'in a grid that is not busy').to.deep.equal(['false', false, false]);
   });
 
-  it('applies labels, accepts label attributes and falls back on broken JSON and Bulgarian', async () => {
-    const wrapper = await fixture<HTMLElement>(gridTemplate());
-    const host = hostOf(wrapper);
-    await ready(host);
-    const bar = barOf(host);
-    const barCheckbox = bar.querySelector('wa-checkbox') as WaCheckboxLike;
-    const events: Event[] = [];
-    host.addEventListener('wa-pcs-grid-selection-change', event => events.push(event));
+  it('gives focus back to the same control, or to its replacement in the same row', async () => {
+    const host = await render(gridTemplate());
+    const toggleBusy = async (during: () => void) => {
+      host.busy = true;
+      await host.updateComplete;
+      expect(document.activeElement).to.equal(document.body);
+      during();
+      host.busy = false;
+      await host.updateComplete;
+    };
+    const button = () => bodyOf(host).rows[0].querySelector('button')!;
 
-    expect(barCheckbox.textContent!.trim()).to.equal('Select all');
-    expect(tableOf(host).querySelector('tbody td')!.getAttribute('data-label')).to.equal('Select all');
+    button().focus();
+    await toggleBusy(() => button().replaceWith(button().cloneNode(true)));
+    expect(document.activeElement).to.equal(button());
 
-    headerOf(host).textContent = '';
+    const box = rowBoxes(host)[0];
+    box.focus();
+    await toggleBusy(() => {});
+    expect(document.activeElement).to.equal(box);
+
+    button().focus();
+    await toggleBusy(() => {
+      const other = button().cloneNode(true) as HTMLElement;
+      other.textContent = 'Delete';
+      button().replaceWith(other);
+    });
+    expect(document.activeElement, 'a different action').to.equal(document.body);
+
+    button().focus();
+    const elsewhere = document.createElement('button');
+    host.parentElement!.append(elsewhere);
+    await toggleBusy(() => elsewhere.focus());
+    expect(document.activeElement, 'focus that moved on').to.equal(elsewhere);
+  });
+
+  it('takes real keys in a row control only before and after it is busy', async () => {
+    const host = await render(gridTemplate());
+    const field = document.createElement('input');
+    bodyOf(host).rows[0].cells[1].append(field);
+    await clickOnElement(field);
+    await sendKeys({ type: 'a' });
+    host.busy = true;
+    await host.updateComplete;
+    await sendKeys({ type: 'b' });
+    await clickOnElement(field);
+    await sendKeys({ type: 'c' });
+    host.busy = false;
+    await host.updateComplete;
+    await sendKeys({ type: 'd' });
+    expect([field.value, document.activeElement === field]).to.deep.equal(['ad', true]);
+    await resetMouse();
+  });
+
+  it('applies label overrides, ignores broken JSON and speaks Bulgarian', async () => {
+    const host = await render(gridTemplate());
+    const texts = () => [barBox(host).textContent, labelsOf(bodyOf(host).rows[0])[0]];
+
     host.labels = { selectAll: 'Alle auswählen', select: 'Auswahl', selectedCount: '{value} ausgewählt' };
-    await settle(50);
-    expect(barCheckbox.textContent!.trim()).to.equal('Alle auswählen');
-    expect(tableOf(host).querySelector('tbody td')!.getAttribute('data-label')).to.equal('Auswahl');
-
-    clickCheckbox(rowsOf(host)[0]);
-    await waitUntil(() => events.length === 1);
-    expect(statusOf(host)!.textContent).to.equal('1 ausgewählt');
-
-    host.setAttribute('labels', '{"selectAll":"Tous","bogus":1,"select":""}');
-    await settle(50);
-    expect(barCheckbox.textContent!.trim()).to.equal('Tous');
-    expect(tableOf(host).querySelector('tbody td')!.getAttribute('data-label')).to.equal('Select');
+    await host.updateComplete;
+    expect(texts()).to.deep.equal(['Alle auswählen', 'Auswahl']);
+    announced();
+    await click(rowBoxes(host)[0]);
+    expect(announced()).to.deep.equal(['1 ausgewählt']);
 
     host.setAttribute('labels', '{broken');
-    await settle(50);
-    expect(barCheckbox.textContent!.trim()).to.equal('Select all');
+    await host.updateComplete;
+    expect(texts()).to.deep.equal(['Select all', 'Select']);
 
-    host.removeAttribute('labels');
     host.setAttribute('lang', 'bg');
-    await settle(50);
-    expect(barCheckbox.textContent!.trim()).to.equal('Избери всички');
-    expect(tableOf(host).querySelector('tbody td')!.getAttribute('data-label')).to.equal('Избери');
+    await waitUntil(() => texts()[0] === 'Избери всички');
+    expect(texts()[1]).to.equal('Избери');
   });
 
-  it('keeps the header fallback label when a checkbox column has no text', async () => {
-    const wrapper = await fixture<HTMLElement>(gridTemplate());
-    const host = hostOf(wrapper);
-    await ready(host);
-    const headerCheckbox = headerOf(host);
-    headerCheckbox.textContent = '';
-    const label = host.querySelector('tbody td')!;
-    label.setAttribute('data-label-auto', '');
-    label.setAttribute('data-label', 'stale');
-    await settle(50);
-    expect(tableOf(host).querySelector('tbody td')!.getAttribute('data-label')).to.equal('Select');
-  });
-
-  it('keeps two grids independent', async () => {
-    const wrapper = await fixture<HTMLElement>(html`
-      <div>
-        <section data-grid-root>
-          <h2>First</h2>
-          <wa-pcs-data-grid id="first">
-            <table class="data-grid" data-grid>
-              <thead>
-                <tr>
-                  <th><wa-checkbox class="select-all-checkbox">All</wa-checkbox></th>
-                  <th>Name</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr data-id="a">
-                  <td><wa-checkbox class="row-select-checkbox" value="a">Select a</wa-checkbox></td>
-                  <td>Alpha</td>
-                </tr>
-              </tbody>
-            </table>
-          </wa-pcs-data-grid>
-        </section>
-        <section data-grid-root>
-          <h2>Second</h2>
-          <wa-pcs-data-grid id="second">
-            <table class="data-grid" data-grid>
-              <thead>
-                <tr>
-                  <th><wa-checkbox class="select-all-checkbox">All</wa-checkbox></th>
-                  <th>Name</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr data-id="b">
-                  <td><wa-checkbox class="row-select-checkbox" value="b">Select b</wa-checkbox></td>
-                  <td>Beta</td>
-                </tr>
-              </tbody>
-            </table>
-          </wa-pcs-data-grid>
-        </section>
-      </div>
-    `);
-    const first = wrapper.querySelector('#first') as WaPcsDataGrid;
-    const second = wrapper.querySelector('#second') as WaPcsDataGrid;
-    await ready(first);
-    await ready(second);
-    const firstEvents: Event[] = [];
-    const secondEvents: Event[] = [];
-    first.addEventListener('wa-pcs-grid-selection-change', event => firstEvents.push(event));
-    second.addEventListener('wa-pcs-grid-selection-change', event => secondEvents.push(event));
-
-    clickCheckbox(first.querySelector('.row-select-checkbox')!);
-    await waitUntil(() => firstEvents.length === 1);
-    expect(first.selectedIds).to.deep.equal(['a']);
-    expect(second.selectedIds).to.deep.equal([]);
-    expect(secondEvents).to.have.length(0);
-    expect(first.querySelector('table')!.getAttribute('aria-label')).to.equal('First');
-    expect(second.querySelector('table')!.getAttribute('aria-label')).to.equal('Second');
-  });
-
-  it('shares one stylesheet per root, releases it on last disconnect and follows root moves', async () => {
-    const before = [...document.adoptedStyleSheets];
-    const extra = () => document.adoptedStyleSheets.filter(sheet => !before.includes(sheet));
-
-    const wrapper = await fixture<HTMLElement>(gridTemplate({ withPlainTable: false }));
-    const host = hostOf(wrapper);
-    await ready(host);
-    expect(extra().length).to.equal(1);
-
-    const secondHost = document.createElement('wa-pcs-data-grid') as WaPcsDataGrid;
-    secondHost.innerHTML =
-      '<table class="data-grid"><thead><tr><th>Name</th></tr></thead><tbody><tr><td>A</td></tr></tbody></table>';
-    document.body.append(secondHost);
-    await secondHost.updateComplete;
-    await settle();
-    expect(extra().length).to.equal(1);
-    expect(secondHost.querySelector('table')!.getAttribute('role')).to.equal('table');
-
+  it('shares one stylesheet per root and follows moves between roots', async () => {
+    const before = document.adoptedStyleSheets.length;
+    const host = await render(gridTemplate());
+    const other = document.createElement('wa-pcs-data-grid');
     const shadowHost = document.createElement('div');
-    document.body.append(shadowHost);
     const shadowRoot = shadowHost.attachShadow({ mode: 'open' });
+    document.body.append(other, shadowHost);
+    expect(document.adoptedStyleSheets.length).to.equal(before + 1);
+
     shadowRoot.append(host);
-    await settle();
-    expect(extra().length).to.equal(1);
     expect(shadowRoot.adoptedStyleSheets.length).to.equal(1);
-    expect(host.querySelector('table')!.dataset.layout).to.match(/table|cards/);
 
     document.body.append(host);
-    await settle();
-    expect(extra().length).to.equal(1);
     expect(shadowRoot.adoptedStyleSheets.length).to.equal(0);
 
-    secondHost.remove();
-    host.remove();
-    shadowHost.remove();
-    await settle();
-    expect(extra().length).to.equal(0);
-  });
+    // Reconnecting must not double the listeners or the generated controls.
+    const events = selections(host);
+    await click(rowBoxes(host)[0]);
+    expect(events).to.deep.equal([['1']]);
+    expect(host.querySelectorAll('[data-grid-generated]')).to.have.length(1);
 
-  it('does not duplicate listeners, observers or generated bars on reconnect', async () => {
-    const wrapper = await fixture<HTMLElement>(gridTemplate({ withPlainTable: false }));
-    const host = hostOf(wrapper);
-    await ready(host);
-    const events: Event[] = [];
-    host.addEventListener('wa-pcs-grid-selection-change', event => events.push(event));
-
-    wrapper.append(host);
-    await ready(host);
-    wrapper.append(host);
-    await ready(host);
-    expect(host.querySelectorAll('.data-grid-selectbar')).to.have.length(1);
-    expect(host.querySelectorAll('.data-grid-status')).to.have.length(1);
-
-    clickCheckbox(rowsOf(host)[0]);
-    await waitUntil(() => events.length === 1);
-    await settle(40);
-    expect(events).to.have.length(1);
-    expect(host.selectedIds).to.deep.equal(['1']);
+    [other, host, shadowHost].forEach(element => element.remove());
+    expect(document.adoptedStyleSheets.length).to.equal(before);
   });
 
   it('is accessible', async () => {
-    const wrapper = await fixture<HTMLElement>(gridTemplate());
-    const host = hostOf(wrapper);
-    await ready(host);
+    const host = await render(gridTemplate());
+    await expect(host).to.be.accessible();
+    host.style.inlineSize = '320px';
+    await waitUntil(() => host.layout === 'cards');
     await expect(host).to.be.accessible();
   });
 });

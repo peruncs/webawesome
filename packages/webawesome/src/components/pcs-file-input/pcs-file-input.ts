@@ -1,19 +1,29 @@
 // cspell:ignore Perun
 
-import { html } from 'lit';
+import { html, isServer, nothing, type PropertyValues } from 'lit';
 import { customElement, property, query, state } from 'lit/decorators.js';
 import { classMap } from 'lit/directives/class-map.js';
 import { ifDefined } from 'lit/directives/if-defined.js';
 import { WaClearEvent } from '../../events/clear.js';
 import { WaPcsFileRejectEvent } from '../../events/pcs-file-reject.js';
-import { pcsLabelsConverter, samePcsLabels, sanitizePcsLabels, type PcsLabels } from '../../internal/pcs/labels.js';
+import { announce } from '../../internal/live-announcer.js';
+import { rejectionTerms, validatePcsFiles, type PcsFileRejection } from '../../internal/pcs/file-selection.js';
+import { PcsLocalized } from '../../internal/pcs/localized.js';
+import { isFile } from '../../internal/pcs/prepared-part.js';
+import { pcsRequiredValidator } from '../../internal/pcs/required-validator.js';
 import { HasSlotController } from '../../internal/slot.js';
-import type { Validator } from '../../internal/webawesome-form-associated-element.js';
 import { WebAwesomeFormAssociatedElement } from '../../internal/webawesome-form-associated-element.js';
 import formControlStyles from '../../styles/component/form-control.styles.js';
-import { getPcsDefaultLabels, PcsLocalizeController, setPcsDefaultLabels } from '../../utilities/pcs-localize.js';
-import { validatePcsFiles, type PcsFileRejection } from '../../utilities/pcs-upload.js';
+import sizeStyles from '../../styles/component/size.styles.js';
+import '../button/button.js';
+import type WaButton from '../button/button.js';
+import '../icon/icon.js';
 import styles from './pcs-file-input.styles.js';
+
+/** True for an element that handles a click by itself, so the drop target must not open the picker. */
+const handlesClick = (node: EventTarget) =>
+  node instanceof Element &&
+  ((node as HTMLElement).tabIndex >= 0 || node.shadowRoot?.delegatesFocus || node.matches('label, [data-no-pick]'));
 
 /**
  * @summary File inputs let users choose files with a native picker or drop them on a target. Both paths apply the
@@ -21,6 +31,9 @@ import styles from './pcs-file-input.styles.js';
  * @documentation https://peruncs.github.io/webawesome/components/pcs-file-input/
  * @status experimental
  * @since 1.0
+ *
+ * @dependency wa-button
+ * @dependency wa-icon
  *
  * @slot label - The file input's label. Alternatively, use the `label` attribute.
  * @slot hint - Text that describes the input. Alternatively, use the `hint` attribute.
@@ -32,50 +45,48 @@ import styles from './pcs-file-input.styles.js';
  * @event input - Emitted when the selection is changed by the user.
  * @event wa-clear - Emitted when the clear button is activated.
  * @event wa-invalid - Emitted when the form control has been checked for validity and its constraints aren't satisfied.
- * @event wa-pcs-file-reject - Emitted once per picker or drop batch when files fail type, size or count validation.
+ * @event {{ rejected: PcsFileRejection[] }} wa-pcs-file-reject - Emitted once per selection when files fail the type, size
+ *  or count check. Each rejection has the `file` and a `reason`: `type`, `size` or `count`.
  *
  * @csspart form-control - The form control wrapper.
  * @csspart form-control-label - The label.
  * @csspart form-control-input - The wrapper around the drop target and error text.
  * @csspart dropzone - The clickable and droppable area.
- * @csspart button - The button that opens the native file picker.
+ * @csspart button - The `<wa-button>` that opens the native file picker.
  * @csspart summary - The text summary of accepted files.
- * @csspart clear-button - The button that clears the selection.
+ * @csspart clear-button - The `<wa-button>` that clears the selection.
  * @csspart hint - The hint's wrapper.
  * @csspart error - The localized validation or rejection message.
  *
- * @cssstate disabled - Applied when the form control is disabled.
- * @cssstate required - Applied when the form control is required.
- * @cssstate valid - Applied when the form control passes validation.
- * @cssstate invalid - Applied when the form control fails validation.
- * @cssstate user-valid - Applied when the form control passes validation after user interaction.
- * @cssstate user-invalid - Applied when the form control fails validation after user interaction.
+ * @cssstate blank - No file is selected.
  */
 @customElement('wa-pcs-file-input')
-export default class WaPcsFileInput extends WebAwesomeFormAssociatedElement {
-  static css = [formControlStyles, styles];
+export default class WaPcsFileInput extends PcsLocalized(WebAwesomeFormAssociatedElement) {
+  static css = [formControlStyles, sizeStyles, styles];
 
   static shadowRootOptions = { ...WebAwesomeFormAssociatedElement.shadowRootOptions, delegatesFocus: true };
 
-  static get defaultLabels(): PcsLabels {
-    return getPcsDefaultLabels(WaPcsFileInput);
-  }
-
-  static set defaultLabels(value: unknown) {
-    setPcsDefaultLabels(WaPcsFileInput, value);
+  static get validators() {
+    return [...super.validators, pcsRequiredValidator()];
   }
 
   private readonly hasSlotController = new HasSlotController(this, 'label', 'hint');
-  private readonly localize = new PcsLocalizeController(this);
 
-  @query('.native') private nativeInput!: HTMLInputElement;
-  @query('.browse') private browseButton!: HTMLButtonElement;
+  @query('input') private nativeInput!: HTMLInputElement;
+  @query('.browse') private browseButton!: WaButton;
+
+  @state() private selection: readonly File[] = Object.freeze([]);
+  @state() private rejected: readonly PcsFileRejection[] = [];
+  @state() private dragging = false;
 
   /** The input's label. If you need to display HTML, use the `label` slot instead. */
   @property() label = '';
 
   /** The input's hint. If you need to display HTML, use the `hint` slot instead. */
   @property() hint = '';
+
+  /** The input's size. */
+  @property({ reflect: true }) size: 'xs' | 's' | 'm' | 'l' | 'xl' = 'm';
 
   /** Comma-separated list of accepted extensions or MIME types, e.g. `image/*,.pdf`. */
   @property() accept = '';
@@ -89,202 +100,114 @@ export default class WaPcsFileInput extends WebAwesomeFormAssociatedElement {
   /** The maximum size of one file in bytes. Omitted or non-positive means unbounded. */
   @property({ attribute: 'max-file-size', type: Number }) maxFileSize?: number;
 
-  /** @internal Remaining queue capacity supplied by a composing uploader. Property only. */
-  @property({ attribute: false }) capacity?: number;
-
-  /** @internal Live capacity resolver called at selection time by a composing uploader. Property only. */
-  @property({ attribute: false }) getCapacity?: () => number;
-
   /** Adds a clear button when files are selected. */
   @property({ attribute: 'with-clear', type: Boolean }) withClear = false;
 
   /** Makes the field required. */
   @property({ type: Boolean, reflect: true }) required = false;
 
-  private _labelsOverride: PcsLabels = {};
+  /**
+   * Only required for SSR. Set to `true` if you're slotting in a `label` element so the server-rendered markup includes
+   * the label before the component hydrates on the client.
+   */
+  @property({ attribute: 'with-label', type: Boolean }) withLabel = false;
 
-  /** PerunCS label overrides, as a property or a JSON attribute. Invalid entries are ignored. */
-  @property({ attribute: 'labels', converter: pcsLabelsConverter })
-  // @ts-expect-error PerunCS label overrides replace the base ElementInternals label list on this element.
-  get labels(): PcsLabels {
-    return this._labelsOverride;
-  }
-  // @ts-expect-error The base class only declares a getter for ElementInternals.labels.
-  set labels(value: PcsLabels) {
-    const next = sanitizePcsLabels(value);
+  /**
+   * Only required for SSR. Set to `true` if you're slotting in a `hint` element so the server-rendered markup includes
+   * the hint before the component hydrates on the client.
+   */
+  @property({ attribute: 'with-hint', type: Boolean }) withHint = false;
 
-    if (!samePcsLabels(this._labelsOverride, next)) {
-      this._labelsOverride = next;
-    }
-  }
+  /**
+   * @internal Takes over picked and dropped files for a composing element, which then validates, stores and reports
+   * them itself. The input keeps no selection and emits no selection events.
+   */
+  @property({ attribute: false }) selectionHandler?: (files: readonly File[]) => void;
 
-  /** @internal Form value mirror read by the form-associated base class. */
-  @state() private value: File[] = [];
-
-  @state() private _files: File[] = [];
-  @state() private _rejected: PcsFileRejection[] = [];
-  @state() private _dragging = false;
-  @state() private _announcement = '';
-
-  /** @internal Validates the required state with the current localized message. */
-  validators: Validator[] = [
-    {
-      checkValidity: el => {
-        const input = el as unknown as WaPcsFileInput;
-
-        if (input.required && input._files.length === 0) {
-          return {
-            isValid: false,
-            message: input.localize.term('required'),
-            invalidKeys: ['valueMissing' as const],
-          };
-        }
-
-        return { isValid: true, message: '', invalidKeys: [] };
-      },
-    },
-  ];
-
-  /** The current selection. Read-only; change it with user input, `pick()` or `clear()`. */
+  /** The current selection. Read-only and frozen; change it with user input, `pick()` or `clear()`. */
   get files(): readonly File[] {
-    return Object.freeze([...this._files]);
+    return this.selection;
   }
 
-  override connectedCallback() {
-    super.connectedCallback();
-    this._files = this.value ? [...this.value] : [];
+  /** @internal The value that the form-associated base class submits. */
+  get value(): readonly File[] {
+    return this.selection;
+  }
+
+  /** @internal Read by the required check. */
+  get hasValue(): boolean {
+    return this.selection.length > 0;
   }
 
   override disconnectedCallback() {
     super.disconnectedCallback();
-    this._dragging = false;
+    this.dragging = false;
+  }
+
+  protected override willUpdate(changedProperties: PropertyValues<this>) {
+    if (!isServer && (changedProperties.has('multiple') || changedProperties.has('name'))) {
+      this.setSelection(this.multiple ? this.selection : this.selection.slice(0, 1));
+    }
+
+    super.willUpdate(changedProperties);
+    this.customStates.set('blank', !this.hasValue);
   }
 
   /** @internal Submits one `File` in single mode and repeated named `File` entries in multiple mode. */
-  protected override updateFormValue(value: unknown) {
-    const files = Array.isArray(value) ? (value as File[]) : value instanceof File ? [value] : [];
+  protected override updateFormValue(files: readonly File[]) {
+    let value: File | FormData | null = files[0] ?? null;
 
-    if (files.length === 0) {
-      this.setValue(null);
-
-      return;
-    }
-
-    if (this.multiple) {
-      if (!this.name) {
-        this.setValue(null);
-
-        return;
-      }
-
-      const formData = new FormData();
+    if (value && this.multiple && this.name) {
+      value = new FormData();
 
       for (const file of files) {
-        formData.append(this.name, file, file.name);
+        value.append(this.name, file);
       }
-
-      this.setValue(formData, formData);
-
-      return;
     }
 
-    this.setValue(files[0], files[0]);
+    this.setValue(value, value);
   }
 
   override formResetCallback() {
-    this.clearSilently();
+    this.clear();
     super.formResetCallback();
   }
 
-  override formStateRestoreCallback(state: string | File | FormData | null, reason: 'autocomplete' | 'restore') {
-    const files: File[] = [];
-
-    if (typeof File !== 'undefined') {
-      if (state instanceof File) {
-        files.push(state);
-      } else if (typeof FormData !== 'undefined' && state instanceof FormData) {
-        for (const value of state.getAll(this.name ?? '')) {
-          if (value instanceof File) {
-            files.push(value);
-          }
-        }
-      }
-    }
-
-    this._files = files;
-    this.value = [...files];
-    this._rejected = [];
-    this._announcement = '';
-
-    if (reason === 'restore') {
-      this.resetValidity();
-    }
-
-    this.updateValidity();
-    this.requestUpdate();
+  /** @internal */
+  override formStateRestoreCallback(restored: string | File | FormData | null) {
+    const entries = restored instanceof FormData ? restored.getAll(this.name ?? '') : [restored];
+    this.rejected = [];
+    this.setSelection(entries.filter(isFile));
   }
 
   /** Opens the native file picker. Does nothing when the control is disabled. */
   pick() {
-    if (this.disabled) {
-      return;
+    if (!this.disabled) {
+      this.nativeInput.click();
     }
-
-    this.nativeInput?.click();
   }
 
-  /** Clears the selection silently, without emitting user events. */
+  /** Clears the selection and its messages without emitting events. */
   clear() {
-    this.clearSilently();
+    this.rejected = [];
+    this.setSelection([]);
   }
 
-  /** Sets focus on the drop target's button. */
-  focus(options?: FocusOptions) {
+  /** Sets focus on the button that opens the picker. */
+  override focus(options?: FocusOptions) {
     this.browseButton?.focus(options);
   }
 
-  /** Removes focus from the drop target's button. */
-  blur() {
+  /** Removes focus from the button that opens the picker. */
+  override blur() {
     this.browseButton?.blur();
   }
 
-  private clearSilently() {
-    const hadSomething = this._files.length > 0 || this._rejected.length > 0 || this._announcement !== '';
-
-    this._files = [];
-    this._rejected = [];
-    this._announcement = '';
-    this._dragging = false;
-
-    if (this.value.length > 0 || hadSomething) {
-      this.value = [];
-    }
-
-    this.requestUpdate();
+  /** Updates the selection, the form value and the validity together, so every listener reads the final state. */
+  private setSelection(files: readonly File[]) {
+    this.selection = Object.freeze([...files]);
+    this.updateFormValue(this.selection);
     this.updateValidity();
-  }
-
-  private rejectionMessage(rejected: PcsFileRejection[] = this._rejected): string {
-    if (rejected.length === 0) {
-      return '';
-    }
-
-    const reasons = new Set(rejected.map(entry => entry.reason));
-    const messages: string[] = [];
-
-    if (reasons.has('type')) {
-      messages.push(this.localize.term('fileTypeNotAllowed'));
-    }
-
-    if (reasons.has('size')) {
-      messages.push(this.localize.term('fileTooLarge'));
-    }
-
-    if (reasons.has('count')) {
-      messages.push(this.localize.term('tooManyFiles'));
-    }
-
-    return messages.join(' ');
   }
 
   private emitCommit() {
@@ -292,234 +215,170 @@ export default class WaPcsFileInput extends WebAwesomeFormAssociatedElement {
     this.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
   }
 
-  private processFiles(inputFiles: File[]): boolean {
-    if (this.disabled || inputFiles.length === 0) {
-      return false;
-    }
-
-    const resolvedCapacity = typeof this.getCapacity === 'function' ? this.getCapacity() : this.capacity;
-    const { accepted, rejected } = validatePcsFiles(inputFiles, {
-      accept: this.accept,
-      maxFiles: this.maxFiles,
-      maxFileSize: this.maxFileSize,
-      multiple: this.multiple,
-      ...(typeof resolvedCapacity === 'number' ? { capacity: resolvedCapacity } : {}),
-    });
-
-    if (rejected.length > 0) {
-      this._rejected = rejected;
-      this._announcement = this.rejectionMessage(rejected);
-      this.dispatchEvent(new WaPcsFileRejectEvent({ rejected }));
-    } else {
-      this._rejected = [];
-    }
-
-    if (accepted.length === 0) {
-      this.requestUpdate();
-
-      return false;
-    }
-
-    this.hasInteracted = true;
-    this._dragging = false;
-    this._files = accepted.slice();
-    this.value = [...accepted];
-    this._announcement = rejected.length > 0 ? this.rejectionMessage(rejected) : '';
-    this.emitCommit();
-    this.updateValidity();
-    this.requestUpdate();
-
-    return true;
+  private rejectionMessage() {
+    return rejectionTerms(this.rejected)
+      .map(term => this.localize.term(term))
+      .join(' ');
   }
 
-  private handleLabelClick = () => {
-    this.focus();
-  };
+  private processFiles(files: FileList | null | undefined) {
+    if (this.disabled || !files?.length) {
+      return;
+    }
 
-  private handleBrowseClick = (event: Event) => {
-    event.stopPropagation();
-    this.pick();
-  };
+    if (this.selectionHandler) {
+      this.selectionHandler([...files]);
+      return;
+    }
+
+    const { accepted, rejected } = validatePcsFiles(files, this);
+    this.rejected = rejected;
+
+    if (accepted.length) {
+      this.setSelection(accepted);
+    }
+
+    const committed = this.selection;
+    announce([this.rejectionMessage(), ...accepted.map(file => file.name)].filter(Boolean).join(' '));
+
+    if (rejected.length) {
+      this.dispatchEvent(new WaPcsFileRejectEvent({ rejected: [...rejected] }));
+    }
+
+    // A reject listener may have cleared the selection; do not report a selection that is gone.
+    if (accepted.length && this.selection === committed) {
+      this.emitCommit();
+    }
+  }
 
   private handleDropzoneClick = (event: Event) => {
-    const target = event.target as HTMLElement | null;
+    const path = event.composedPath();
 
-    if (event.target === event.currentTarget || target?.classList.contains('drop-text')) {
+    // Only the path inside the drop target counts. A focusable ancestor is a container, not a control in the target.
+    if (!path.slice(0, path.indexOf(event.currentTarget!)).some(handlesClick)) {
       this.pick();
     }
   };
 
   private handleNativeChange = () => {
-    const input = this.nativeInput;
-
-    if (!input) {
-      return;
-    }
-
-    const chosen = input.files ? Array.from(input.files) : [];
-
+    this.processFiles(this.nativeInput.files);
     // Reset so choosing the same file again fires another change event.
-    input.value = '';
-    this.processFiles(chosen);
+    this.nativeInput.value = '';
   };
 
-  private handleDragEnter = (event: DragEvent) => {
-    if (this.disabled) {
-      return;
-    }
-
+  private handleDrag = (event: DragEvent) => {
+    // A disabled target also prevents the default, otherwise the browser leaves the page to open the dropped file.
     event.preventDefault();
-    this._dragging = true;
-  };
-
-  private handleDragOver = (event: DragEvent) => {
-    if (this.disabled) {
-      return;
-    }
-
-    event.preventDefault();
+    this.dragging = !this.disabled;
 
     if (event.dataTransfer) {
-      event.dataTransfer.dropEffect = 'copy';
+      event.dataTransfer.dropEffect = this.disabled ? 'none' : 'copy';
     }
-
-    this._dragging = true;
   };
 
   private handleDragLeave = (event: DragEvent) => {
-    if (this.disabled) {
-      return;
-    }
-
-    const related = event.relatedTarget as Node | null;
-
-    if (!related || !(event.currentTarget as HTMLElement).contains(related)) {
-      this._dragging = false;
+    if (!(event.currentTarget as Element).contains(event.relatedTarget as Node | null)) {
+      this.dragging = false;
     }
   };
 
   private handleDrop = (event: DragEvent) => {
     event.preventDefault();
-    this._dragging = false;
-
-    if (this.disabled) {
-      return;
-    }
-
-    const dropped = event.dataTransfer?.files ? Array.from(event.dataTransfer.files) : [];
-
-    if (dropped.length > 0) {
-      this.processFiles(dropped);
-    }
+    this.dragging = false;
+    this.processFiles(event.dataTransfer?.files);
   };
 
-  private handleClearClick = (event: Event) => {
-    event.preventDefault();
-    event.stopPropagation();
-
-    if (this._files.length === 0) {
-      return;
-    }
-
-    this.clearSilently();
-    this.hasInteracted = true;
-    this.browseButton?.focus({ preventScroll: true });
-
-    this.updateComplete.then(() => {
-      this.dispatchEvent(new WaClearEvent());
-      this.emitCommit();
-    });
+  private handleClearClick = () => {
+    // The clear button goes away with the selection, so move focus first.
+    this.focus({ preventScroll: true });
+    this.clear();
+    this.dispatchEvent(new WaClearEvent());
+    this.emitCommit();
   };
 
   render() {
-    const hasLabelSlot = this.hasSlotController.test('label');
-    const hasHintSlot = this.hasSlotController.test('hint');
-    const hasLabel = this.label ? true : Boolean(hasLabelSlot);
-    const hasHint = this.hint ? true : Boolean(hasHintSlot);
-    const errorText = this.rejectionMessage();
-    const summary = this._files.map(file => file.name).join(', ');
-    const showClear = this.withClear && !this.disabled && this._files.length > 0;
+    const hasLabel = Boolean(this.label) || this.hasSlotController.test('label', 'withLabel');
+    const hasHint = Boolean(this.hint) || this.hasSlotController.test('hint', 'withHint');
+    const validationText = this.hasInteracted && !this.validity.valid ? this.validationMessage : '';
+    const errorText = [this.rejectionMessage(), validationText].filter(Boolean).join(' ');
     const chooseText = this.localize.term('chooseFiles');
-    const dropText = this.localize.term(this.multiple ? 'dropFilesHere' : 'dropFileHere');
-    const clearLabel = this.localize.term('clearEntry');
-    const dropzoneLabel = hasLabel ? undefined : chooseText;
-    const invalid = Boolean(errorText) || (this.required && this._files.length === 0);
 
     return html`
       <div part="form-control" class="form-control">
         <label
           part="form-control-label"
+          id="label"
           class=${classMap({ label: true, 'has-label': hasLabel })}
           aria-hidden=${hasLabel ? 'false' : 'true'}
-          @click=${this.handleLabelClick}
+          @click=${() => this.focus()}
         >
           <slot name="label">${this.label}</slot>
         </label>
 
         <div part="form-control-input" class="form-control-input">
           <input
-            class="native"
             type="file"
-            tabindex="-1"
-            aria-hidden="true"
+            hidden
             ?disabled=${this.disabled}
             ?multiple=${this.multiple}
             accept=${ifDefined(this.accept || undefined)}
+            @input=${(event: Event) => event.stopPropagation()}
             @change=${this.handleNativeChange}
           />
 
           <div
             part="dropzone"
-            class=${classMap({
-              dropzone: true,
-              dragging: this._dragging,
-              disabled: this.disabled,
-              invalid,
-            })}
+            class=${classMap({ dropzone: true, dragging: this.dragging })}
             role="group"
-            aria-label=${ifDefined(dropzoneLabel)}
+            aria-label=${ifDefined(hasLabel ? undefined : chooseText)}
+            aria-labelledby=${ifDefined(hasLabel ? 'label' : undefined)}
             aria-describedby="hint error"
-            aria-invalid=${invalid ? 'true' : 'false'}
             aria-disabled=${this.disabled ? 'true' : 'false'}
             @click=${this.handleDropzoneClick}
-            @dragenter=${this.handleDragEnter}
-            @dragover=${this.handleDragOver}
+            @dragenter=${this.handleDrag}
+            @dragover=${this.handleDrag}
             @dragleave=${this.handleDragLeave}
             @drop=${this.handleDrop}
           >
-            <slot name="dropzone"><span class="drop-text">${dropText}</span></slot>
+            <slot name="dropzone">
+              <span class="drop-text">${this.localize.term(this.multiple ? 'dropFilesHere' : 'dropFileHere')}</span>
+            </slot>
 
-            <button
+            <wa-button
               part="button"
+              exportparts="button:button__button"
               class="browse"
-              type="button"
+              appearance="outlined"
+              size=${this.size}
               ?disabled=${this.disabled}
-              aria-describedby="hint error"
-              @click=${this.handleBrowseClick}
+              @click=${this.pick}
             >
               ${chooseText}
-            </button>
+            </wa-button>
 
-            <span part="summary" class="summary" aria-live="off">${summary}</span>
+            <span part="summary" class="summary">${this.selection.map(file => file.name).join(', ')}</span>
 
-            ${showClear
+            ${this.withClear && !this.disabled && this.hasValue
               ? html`
-                  <button
+                  <wa-button
                     part="clear-button"
-                    class="clear"
-                    type="button"
-                    aria-label=${clearLabel}
+                    exportparts="button:clear-button__button"
+                    appearance="plain"
+                    size=${this.size}
                     @click=${this.handleClearClick}
                   >
-                    ×
-                  </button>
+                    <wa-icon
+                      name="circle-xmark"
+                      library="system"
+                      variant="regular"
+                      label=${this.localize.term('clearEntry')}
+                    ></wa-icon>
+                  </wa-button>
                 `
-              : ''}
+              : nothing}
           </div>
 
-          <div part="error" id="error" class="error" role=${errorText ? 'alert' : 'presentation'} ?hidden=${!errorText}>
-            ${errorText}
-          </div>
+          <div part="error" id="error" class="error" ?hidden=${!errorText}>${errorText}</div>
         </div>
 
         <slot
@@ -530,8 +389,6 @@ export default class WaPcsFileInput extends WebAwesomeFormAssociatedElement {
           aria-hidden=${hasHint ? 'false' : 'true'}
           >${this.hint}</slot
         >
-
-        <div class="live-region" role="status" aria-live="polite" aria-atomic="true">${this._announcement}</div>
       </div>
     `;
   }

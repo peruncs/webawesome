@@ -1,9 +1,13 @@
 // Tests assert localized labels and sample names.
 // cspell:disable
 
-import { aTimeout, expect } from '@open-wc/testing';
+import { aTimeout, expect, waitUntil } from '@open-wc/testing';
+import { emulateMedia, resetMouse, sendKeys, setViewport } from '@web/test-runner-commands';
 import { html, type TemplateResult } from 'lit';
-import { fixtures } from '../../internal/test/fixture.js';
+import { waitForComponent } from '../../../../../peruncs/test/component-loaded.js';
+import { clientFixture, fixtures } from '../../internal/test/fixture.js';
+import { clickOnElement } from '../../internal/test/pointer-utilities.js';
+import type WaDialog from '../dialog/dialog.js';
 import type WaPcsDatePicker from '../pcs-date-picker/pcs-date-picker.js';
 import type WaPcsDateInput from './pcs-date-input.js';
 
@@ -34,7 +38,7 @@ async function settle(el: WaPcsDateInput | WaPcsDatePicker): Promise<void> {
 }
 
 function inputOf(el: WaPcsDateInput): HTMLInputElement {
-  return el.shadowRoot!.querySelector('input.display-input') as HTMLInputElement;
+  return el.shadowRoot!.querySelector('input.input') as HTMLInputElement;
 }
 
 function pickerOf(el: WaPcsDateInput): WaPcsDatePicker {
@@ -73,8 +77,11 @@ function clickButton(el: WaPcsDateInput, selector: string): void {
   (el.shadowRoot!.querySelector(selector) as HTMLButtonElement).click();
 }
 
+waitForComponent('wa-pcs-date-input');
+
 for (const fixture of fixtures) {
-  describe(`wa-pcs-date-input with "${fixture.type}" rendering`, () => {
+  describe(`wa-pcs-date-input with "${fixture.type}" rendering`, function () {
+    this.timeout(15000);
     const render = (template: TemplateResult) => fixture<WaPcsDateInput>(template);
 
     it('renders the documented parts, the value text and passes accessibility checks', async () => {
@@ -102,19 +109,21 @@ for (const fixture of fixtures) {
         'input-wrapper',
         'start',
         'end',
-        'display-input',
         'input',
         'clear-button',
-        'toggle-button',
+        'expand-button',
+        'expand-icon',
         'popup',
-        'presets',
-        'calendar',
-        'time',
         'hint',
       ]) {
         expect(part(el, name), name).to.exist;
       }
 
+      await expect(el).to.be.accessible();
+      expect(part(el, 'calendar')).to.equal(null, 'a closed popup has no content');
+
+      await openPopup(el);
+      expect(part(el, 'calendar')).to.exist;
       await expect(el).to.be.accessible();
     });
 
@@ -182,7 +191,9 @@ for (const fixture of fixtures) {
         ></wa-pcs-date-input>`,
       );
       expect(withDatetime.value).to.equal('2026-10-01/2026-10-05');
-      expect(part(withDatetime, 'time')!.hidden).to.equal(true);
+      await openPopup(withDatetime);
+      expect(part(withDatetime, 'time')).to.equal(null);
+      await withDatetime.hide();
       expect(inputOf(withDatetime).value).to.equal('10/01/2026 – 10/05/2026');
 
       el.mode = 'datetime';
@@ -354,6 +365,40 @@ for (const fixture of fixtures) {
       expect(events.length).to.equal(0);
     });
 
+    it('tolerates removed and malformed min/max bounds', async () => {
+      const el = await render(
+        html`<wa-pcs-date-input
+          min="2026-10-05"
+          max="2026-10-20"
+          value="2026-10-10"
+          locale="en-US"
+        ></wa-pcs-date-input>`,
+      );
+
+      el.removeAttribute('min');
+      el.removeAttribute('max');
+      await settle(el);
+      expect(el.checkValidity()).to.equal(true);
+
+      el.setAttribute('min', 'not-a-date');
+      el.setAttribute('max', '2026-13-99');
+      await settle(el);
+      expect(el.checkValidity()).to.equal(true);
+
+      el.setAttribute('min', '2026-10-15garbage');
+      el.setAttribute('max', '2026-10-20T12:30:60');
+      await settle(el);
+      expect(el.checkValidity()).to.equal(true);
+      expect(el.validity.rangeUnderflow).to.equal(false);
+      expect(el.validity.rangeOverflow).to.equal(false);
+      expect(el.validationMessage).to.equal('');
+
+      el.value = '2026-10-10';
+      await settle(el);
+      expect(el.validity.valid).to.equal(true);
+      expect(el.validationMessage).to.equal('');
+    });
+
     it('rounds minutes to the step and steps hours, minutes and periods', async () => {
       const el = await render(
         html`<wa-pcs-date-input
@@ -365,19 +410,22 @@ for (const fixture of fixtures) {
       );
 
       expect(inputOf(el).value).to.equal('10/10/2026 2:33 PM');
+      await openPopup(el);
       const hour = el.shadowRoot!.querySelector('input.hour') as HTMLInputElement;
       const minute = el.shadowRoot!.querySelector('input.minute') as HTMLInputElement;
       expect(hour.value).to.equal('2');
       expect(minute.value).to.equal('33');
 
-      const periodButtons = [...el.shadowRoot!.querySelectorAll('.period-button')] as HTMLButtonElement[];
+      const periodButtons = [...el.shadowRoot!.querySelectorAll('.period button')] as HTMLButtonElement[];
       expect(periodButtons.length).to.equal(2);
       expect(periodButtons[1].getAttribute('aria-pressed')).to.equal('true');
-      expect(part(el, 'period')).to.equal(null);
 
       const events = track(el, ['input', 'change']);
 
+      // Text typed into the time controls is not an event of the field.
       minute.value = '37';
+      minute.dispatchEvent(new InputEvent('input', { bubbles: true, composed: true }));
+      expect(events.length).to.equal(0);
       minute.dispatchEvent(new Event('change', { bubbles: true }));
       await el.updateComplete;
       expect(el.value).to.equal('2026-10-10T14:35');
@@ -428,9 +476,9 @@ for (const fixture of fixtures) {
       );
 
       expect(inputOf(el).value).to.equal('10/10/2026 23:59');
+      await openPopup(el);
       expect((el.shadowRoot!.querySelector('input.hour') as HTMLInputElement).value).to.equal('23');
-      const period = el.shadowRoot!.querySelector('.period') as HTMLElement;
-      expect(period.hidden).to.equal(true);
+      expect(el.shadowRoot!.querySelector('.period')).to.equal(null);
 
       const minute = el.shadowRoot!.querySelector('input.minute') as HTMLInputElement;
       minute.dispatchEvent(
@@ -448,33 +496,98 @@ for (const fixture of fixtures) {
         ></wa-pcs-date-input>`,
       );
       expect(inputOf(twelve).value).to.match(/^10\.10\.2026 2:30 /);
+      await openPopup(twelve);
       expect((twelve.shadowRoot!.querySelector('input.hour') as HTMLInputElement).value).to.equal('2');
-      expect((twelve.shadowRoot!.querySelector('.period') as HTMLElement).hidden).to.equal(false);
+      expect(twelve.shadowRoot!.querySelector('.period')).to.exist;
 
+      // Steps outside 1 to 30 use the nearest bound, and an unknown clock follows the locale.
       const steps = await render(
-        html`<wa-pcs-date-input minutes-step="0" hour-cycle="weird" locale="en-US"></wa-pcs-date-input>`,
+        html`<wa-pcs-date-input
+          mode="datetime"
+          minutes-step="99"
+          hour-cycle="weird"
+          value="2026-10-10T14:33"
+          locale="en-US"
+        ></wa-pcs-date-input>`,
       );
-      expect(steps.minutesStep).to.equal(1);
-      expect(steps.hourCycle).to.equal('locale');
-
-      steps.setAttribute('minutes-step', '99');
-      steps.setAttribute('hour-cycle', '24');
+      expect(inputOf(steps).value).to.equal('10/10/2026 2:33 PM');
+      await openPopup(steps);
+      const up = () => clickButton(steps, '[aria-label="Increase minute"]');
+      up();
       await steps.updateComplete;
-      expect(steps.minutesStep).to.equal(30);
-      expect(steps.hourCycle).to.equal('24');
+      expect(steps.value).to.equal('2026-10-10T15:00');
 
-      steps.removeAttribute('minutes-step');
-      steps.removeAttribute('hour-cycle');
+      steps.setAttribute('minutes-step', '0');
       await steps.updateComplete;
-      expect(steps.minutesStep).to.equal(1);
-      expect(steps.hourCycle).to.equal('locale');
+      up();
+      await steps.updateComplete;
+      expect(steps.value).to.equal('2026-10-10T15:01');
+    });
 
-      steps.minutesStep = 0;
-      expect(steps.minutesStep).to.equal(1);
-      steps.minutesStep = 45;
-      expect(steps.minutesStep).to.equal(30);
-      steps.hourCycle = 'nonsense';
-      expect(steps.hourCycle).to.equal('locale');
+    it('restores the committed time after an entry that is not a number', async () => {
+      const el = await render(
+        html`<wa-pcs-date-input mode="datetime" value="2026-10-10T14:30" locale="de-DE"></wa-pcs-date-input>`,
+      );
+      await openPopup(el);
+      const hour = el.shadowRoot!.querySelector('input.hour') as HTMLInputElement;
+
+      for (const text of ['x', '']) {
+        hour.value = text;
+        hour.dispatchEvent(new Event('change', { bubbles: true }));
+        await el.updateComplete;
+        expect(hour.value).to.equal('14');
+        expect(el.value).to.equal('2026-10-10T14:30');
+      }
+    });
+
+    it('updates the form value and validity before the change event', async () => {
+      const form = await fixture<HTMLFormElement>(html`
+        <form><wa-pcs-date-input name="day" required locale="en-US"></wa-pcs-date-input></form>
+      `);
+      const el = form.querySelector('wa-pcs-date-input') as WaPcsDateInput;
+      const seen: unknown[] = [];
+      el.addEventListener('change', () => seen.push(new FormData(form).get('day'), el.validity.valid));
+
+      await commitText(el, '10/15/2026');
+      expect(seen).to.deep.equal(['2026-10-15', true]);
+    });
+
+    it('commits typed text when focus leaves the field, and keeps it while focus moves to the calendar', async () => {
+      const el = await render(html`<wa-pcs-date-input locale="en-US"></wa-pcs-date-input>`);
+      const outside = document.createElement('button');
+      document.body.append(outside);
+
+      el.focus();
+      await typeText(el, '10/15/2026');
+      await openPopup(el);
+      pickerOf(el).focus();
+      await settle(el);
+      expect(el.value).to.equal('', 'focus is still in the field');
+
+      outside.focus();
+      await settle(el);
+      expect(el.value).to.equal('2026-10-15');
+      expect(el.open).to.equal(false);
+      outside.remove();
+    });
+
+    it('shows slotted labels, hints and icons, and names the input without a label', async () => {
+      const el = await render(html`
+        <wa-pcs-date-input with-label with-hint with-clear value="2026-10-10">
+          <span slot="label">Arrival</span>
+          <span slot="hint">Check-in day</span>
+          <span slot="expand-icon">E</span>
+          <span slot="clear-icon">C</span>
+        </wa-pcs-date-input>
+      `);
+
+      expect(part(el, 'form-control-label')!.classList.contains('has-label')).to.equal(true);
+      expect(part(el, 'hint')!.classList.contains('has-slotted')).to.equal(true);
+      expect(inputOf(el).hasAttribute('aria-label')).to.equal(false);
+      await expect(el).to.be.accessible();
+
+      const bare = await render(html`<wa-pcs-date-input></wa-pcs-date-input>`);
+      expect(inputOf(bare).getAttribute('aria-label')).to.equal('Choose date');
     });
 
     it('shows built-in presets in range mode and commits a range with one event pair', async () => {
@@ -489,6 +602,7 @@ for (const fixture of fixtures) {
       );
       const events = track(el, ['input', 'change', 'wa-show', 'wa-hide']);
 
+      await openPopup(el);
       el.labels = { presets: { today: 'Heute' } };
       await el.updateComplete;
       expect(presetsOf(el)[0].textContent!.trim()).to.equal('Heute');
@@ -496,7 +610,6 @@ for (const fixture of fixtures) {
       await el.updateComplete;
       expect(presetsOf(el)[0].textContent!.trim()).to.equal('Today');
 
-      await openPopup(el);
       const buttons = presetsOf(el);
       expect(buttons.length).to.equal(8);
       expect(buttons.map(button => button.textContent!.trim())).to.deep.equal([
@@ -509,7 +622,6 @@ for (const fixture of fixtures) {
         'Next 7 days',
         'Next 30 days',
       ]);
-      expect(part(el, 'presets')!.hidden).to.equal(false);
 
       const today = todayIso();
       buttons[0].click();
@@ -530,7 +642,7 @@ for (const fixture of fixtures) {
         { label: 'Week', from: '2026-10-01', to: '2026-10-07' },
         { label: 'Broken', from: '2026-10-09', to: '2026-10-01' },
       ];
-      await settle(el);
+      await openPopup(el);
 
       const buttons = presetsOf(el);
       expect(buttons.length).to.equal(1);
@@ -544,16 +656,15 @@ for (const fixture of fixtures) {
 
       const single = await render(html`<wa-pcs-date-input presets locale="en-US"></wa-pcs-date-input>`);
       single.customPresets = [{ label: 'Week', from: '2026-10-01', to: '2026-10-07' }];
-      await single.updateComplete;
-      expect(presetsOf(single).length).to.equal(0);
-      expect(part(single, 'presets')!.hidden).to.equal(true);
+      await openPopup(single);
+      expect(part(single, 'presets')).to.equal(null);
     });
 
     it('opens and closes the popup with events, focus return and Escape restore', async () => {
       const el = await render(html`<wa-pcs-date-input value="2026-10-10" locale="en-US"></wa-pcs-date-input>`);
       const events = track(el, ['input', 'change', 'wa-show', 'wa-hide', 'wa-focus-day']);
 
-      clickButton(el, '[part~="toggle-button"]');
+      clickButton(el, '[part~="expand-button"]');
       await settle(el);
       await aTimeout(30);
 
@@ -573,7 +684,7 @@ for (const fixture of fixtures) {
       await settle(el);
       expect(events.filter(event => event.type === 'wa-focus-day').length).to.equal(2);
 
-      clickButton(el, '[part~="toggle-button"]');
+      clickButton(el, '[part~="expand-button"]');
       await settle(el);
       expect(el.open).to.equal(false);
       expect(events.filter(event => event.type === 'wa-hide').length).to.equal(1);
@@ -604,6 +715,33 @@ for (const fixture of fixtures) {
       expect(events.filter(event => event.type === 'input').length).to.equal(0);
     });
 
+    it('cooperates with a parent dialog through the shared dismissible stack', async () => {
+      const dialog = await fixture<WaDialog>(html`
+        <wa-dialog label="Date dialog" open>
+          <wa-pcs-date-input label="Date" value="2026-10-10" locale="en-US"></wa-pcs-date-input>
+        </wa-dialog>
+      `);
+      await dialog.updateComplete;
+      await waitUntil(() => dialog.open && Boolean(dialog.dialog?.open), 'dialog did not open');
+      await aTimeout(250);
+      const el = dialog.querySelector('wa-pcs-date-input') as WaPcsDateInput;
+      await settle(el);
+      clickButton(el, '[part~="expand-button"]');
+      await waitUntil(() => el.open, 'date input popup did not open');
+      await settle(el);
+      expect(el.open).to.equal(true);
+
+      inputOf(el).dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, composed: true, cancelable: true }),
+      );
+      await settle(el);
+      expect(el.open).to.equal(false);
+      expect(dialog.open).to.equal(true);
+
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      await waitUntil(() => !dialog.open, 'dialog did not close on second Escape', { timeout: 3000 });
+    });
+
     it('commits calendar selections once and contains inner picker events', async () => {
       const el = await render(html`<wa-pcs-date-input value="2026-10-10" locale="en-US"></wa-pcs-date-input>`);
       const events = track(el, ['input', 'change', 'wa-show', 'wa-hide']);
@@ -632,7 +770,7 @@ for (const fixture of fixtures) {
 
       const picker = pickerOf(el);
       expect(picker.range).to.equal(true);
-      expect(picker.months).to.equal(window.matchMedia('(min-width: 44em)').matches ? 2 : 1);
+      expect(picker.months).to.equal(window.matchMedia('(min-width: 60em)').matches ? 2 : 1);
 
       (picker.shadowRoot!.querySelector('.day[data-iso="2026-10-05"]') as HTMLButtonElement).click();
       await settle(el);
@@ -645,6 +783,266 @@ for (const fixture of fixtures) {
       expect(el.value).to.equal('2026-10-01/2026-10-05');
       expect(el.open).to.equal(false);
       expect(events.map(event => event.type)).to.deep.equal(['input', 'change']);
+    });
+
+    it('commits no day that became unavailable while the popup was open', async () => {
+      const blocked = new Set<string>();
+      const isDateDisabled = (iso: string) => blocked.has(iso);
+
+      for (const [name, change, days] of [
+        ['min', el => (el.min = '2026-10-12'), [14, 16]],
+        ['max', el => (el.max = '2026-10-08'), [4, 6]],
+        ['a new function', el => (el.isDateDisabled = iso => iso === '2026-10-10'), [14, 16]],
+        ['the same function', () => blocked.add('2026-10-10'), [14, 16]],
+      ] as [string, (el: WaPcsDateInput) => unknown, number[]][]) {
+        const value = '2026-10-01/2026-10-02';
+        const form = document.createElement('form');
+        const el = await render(html`<wa-pcs-date-input range name="stay" value=${value}></wa-pcs-date-input>`);
+        el.replaceWith(form);
+        form.append(el);
+        const events = track(el, ['input', 'change']);
+        const state = () => [el.value, new FormData(form).get('stay'), events.length, el.open];
+        const click = async (day: number) => {
+          const iso = `2026-10-${pad(day)}`;
+          pickerOf(el).shadowRoot!.querySelector<HTMLElement>(`.day[data-iso="${iso}"]`)!.click();
+          await settle(el);
+
+          return iso;
+        };
+        blocked.clear();
+        el.isDateDisabled = isDateDisabled;
+        await openPopup(el);
+        await click(10);
+        change(el);
+        await settle(el);
+
+        const first = await click(days[0]);
+        expect(state(), name).to.deep.equal([value, value, 0, true]);
+        const second = await click(days[1]);
+        expect(state(), `${name}, new range`).to.deep.equal([`${first}/${second}`, `${first}/${second}`, 2, false]);
+        expect(el.validity.valid).to.equal(true);
+        form.remove();
+      }
+
+      // A quick range that was free when the popup was rendered.
+      const el = await render(html`<wa-pcs-date-input range presets></wa-pcs-date-input>`);
+      const events = track(el, ['input', 'change']);
+      blocked.clear();
+      el.isDateDisabled = isDateDisabled;
+      await openPopup(el);
+      blocked.add(todayIso());
+      presetsOf(el)[0].click();
+      await settle(el);
+      expect([el.value, events.length, el.open, presetsOf(el)[0].disabled]).to.deep.equal(['', 0, true, true]);
+    });
+
+    it('commits no time for a day that became unavailable while the popup was open', async () => {
+      const value = '2026-10-10T14:30';
+      const form = document.createElement('form');
+      const el = await render(
+        html`<wa-pcs-date-input mode="datetime" hour-cycle="12" locale="en-US" name="start" value=${value}>
+        </wa-pcs-date-input>`,
+      );
+      el.replaceWith(form);
+      form.append(el);
+      let isFull = false;
+      el.isDateDisabled = iso => isFull && iso === '2026-10-10';
+      await openPopup(el);
+      const events = track(el, ['input', 'change']);
+      const hour = () => el.shadowRoot!.querySelector<HTMLInputElement>('input.hour')!;
+      const key = (name: string) => hour().dispatchEvent(new KeyboardEvent('keydown', { key: name, bubbles: true }));
+      const paths: [string, () => unknown, string][] = [
+        ['button', () => clickButton(el, '.hour ~ .step'), '2026-10-10T15:30'],
+        ['arrow key', () => key('ArrowUp'), '2026-10-10T16:30'],
+        ['period', () => clickButton(el, '.period .toggle'), '2026-10-10T04:30'],
+        [
+          'typed',
+          () => {
+            hour().value = '7';
+            hour().dispatchEvent(new Event('change', { bubbles: true }));
+          },
+          '2026-10-10T07:30',
+        ],
+      ];
+      const state = () => [el.value, new FormData(form).get('start'), events.length, el.open, el.validity.valid];
+
+      isFull = true;
+
+      for (const [name, change] of paths) {
+        change();
+        await settle(el);
+        expect(state(), `${name}, unavailable`).to.deep.equal([value, value, 0, true, false]);
+        expect(el.validity.customError).to.equal(true);
+        expect(hour().value, name).to.equal('2');
+      }
+
+      isFull = false;
+
+      for (const [index, [name, change, expected]] of paths.entries()) {
+        change();
+        await settle(el);
+        expect(state(), `${name}, available`).to.deep.equal([expected, expected, (index + 1) * 2, true, true]);
+      }
+
+      // A bound inside the day is a problem of the time, which the user can still correct.
+      el.min = '2026-10-10T08:00';
+      await settle(el);
+      clickButton(el, '.hour ~ .step');
+      await settle(el);
+      expect([el.value, el.validity.valid]).to.deep.equal(['2026-10-10T08:30', true]);
+      el.min = '2026-10-10T10:00';
+      await settle(el);
+      clickButton(el, '.hour ~ .step');
+      await settle(el);
+      expect([el.value, el.validity.rangeUnderflow]).to.deep.equal(['2026-10-10T09:30', true]);
+      form.remove();
+    });
+
+    it('fits the calendar and long quick ranges into the popup and the window', async () => {
+      const { innerWidth: width, innerHeight: height } = window;
+
+      try {
+        for (const size of [1280, 961, 390]) {
+          await setViewport({ width: size, height: 800 });
+          const el = await render(html`<wa-pcs-date-input range presets lang="bg"></wa-pcs-date-input>`);
+          await openPopup(el);
+          await waitUntil(() => pickerOf(el).months === (size > 960 ? 2 : 1));
+
+          const panel = el.shadowRoot!.querySelector('.panel')!;
+          const { left, right } = panel.getBoundingClientRect();
+          expect(panel.scrollWidth, `content at ${size}px`).to.equal(panel.clientWidth);
+          expect(left, `left edge at ${size}px`).to.be.at.least(0);
+          expect(right, `right edge at ${size}px`).to.be.at.most(size);
+          el.remove();
+        }
+      } finally {
+        await setViewport({ width, height });
+      }
+    });
+
+    it('follows the window between one and two months while the popup is open', async () => {
+      const { innerWidth: width, innerHeight: height } = window;
+
+      try {
+        await setViewport({ width: 1280, height: 800 });
+        const el = await render(
+          html`<wa-pcs-date-input range presets lang="bg" value="2026-10-10/2026-11-14"></wa-pcs-date-input>`,
+        );
+        await openPopup(el);
+        const picker = pickerOf(el);
+        const panel = el.shadowRoot!.querySelector('.panel')!;
+        picker.focusDay('2026-11-14');
+        await settle(el);
+
+        for (const [size, months] of [
+          [360, 1],
+          [960, 2],
+          [959, 1],
+          [1280, 2],
+        ]) {
+          await setViewport({ width: size, height: 800 });
+          await waitUntil(() => picker.months === months, `${months} months at ${size}px`);
+          await settle(el);
+          expect(panel.classList.contains('stacked'), `stacked at ${size}px`).to.equal(months === 1);
+          expect(panel.scrollWidth, `content at ${size}px`).to.equal(panel.clientWidth);
+          expect(picker.shadowRoot!.querySelector('.day[data-iso="2026-11-14"]'), 'the current day').to.exist;
+        }
+      } finally {
+        await setViewport({ width, height });
+      }
+    });
+
+    it('is invalid in the task that leaves it with text that is no date', async () => {
+      const form = document.createElement('form');
+      const other = document.createElement('button');
+      const submitted: unknown[] = [];
+      form.addEventListener('submit', event => {
+        event.preventDefault();
+        submitted.push(new FormData(form).get('day'));
+      });
+      const el = await render(
+        html`<wa-pcs-date-input name="day" required value="2026-01-01" locale="en-US"></wa-pcs-date-input>`,
+      );
+      el.parentElement!.append(form);
+      form.append(el, other);
+      await settle(el);
+      const leaveWith = (text: string) => {
+        el.focus();
+        inputOf(el).value = text;
+        inputOf(el).dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+        other.focus();
+      };
+
+      leaveWith('not a date');
+      form.requestSubmit();
+      expect(submitted).to.deep.equal([]);
+      expect(el.validity.badInput).to.equal(true);
+
+      // Going back to the committed text, and a new date, are valid in the same task again.
+      leaveWith('1/1/2026');
+      form.requestSubmit();
+      leaveWith('not a date');
+      el.value = '2026-02-02';
+      expect(el.validity.valid).to.equal(true);
+      leaveWith('3/3/2026');
+      form.requestSubmit();
+      expect(submitted).to.deep.equal(['2026-01-01', '2026-03-03']);
+
+      el.isDateDisabled = day => day === '2026-04-04';
+      leaveWith('4/4/2026');
+      form.requestSubmit();
+      expect(submitted).to.have.lengthOf(2);
+      form.remove();
+    });
+
+    it('shows the focus ring in forced colors only while it has the focus', async function () {
+      const el = await render(html`<wa-pcs-date-input label="Day"></wa-pcs-date-input>`);
+      const ring = () => getComputedStyle(el.shadowRoot!.querySelector('.control')!).outlineStyle;
+
+      try {
+        await emulateMedia({ forcedColors: 'active' });
+
+        if (!matchMedia('(forced-colors: active)').matches) {
+          this.skip();
+        }
+
+        expect(ring()).to.equal('none');
+        el.focus();
+        expect(ring()).to.equal('solid');
+      } finally {
+        await emulateMedia({ forcedColors: 'none' });
+      }
+    });
+
+    it('leaves keys to the input method while text is being composed', async () => {
+      const el = await render(
+        html`<wa-pcs-date-input mode="datetime" value="2026-10-10T14:30" locale="en-US"></wa-pcs-date-input>`,
+      );
+      const events = track(el, ['input', 'change']);
+      const press = (target: HTMLElement, key: string, init: object) => {
+        const event = new KeyboardEvent('keydown', { key, bubbles: true, composed: true, cancelable: true, ...init });
+        target.dispatchEvent(event);
+
+        return event.defaultPrevented;
+      };
+      await typeText(el, '11/11/2026 9:00 AM');
+
+      // Safari marks the confirming key with the legacy code only.
+      for (const init of [{ isComposing: true }, { keyCode: 229 }]) {
+        for (const key of ['Enter', 'ArrowDown', 'Escape']) {
+          expect(press(inputOf(el), key, init), key).to.equal(false);
+        }
+      }
+
+      expect(el.value).to.equal('2026-10-10T14:30');
+      expect(el.open).to.equal(false);
+      await openPopup(el);
+
+      for (const key of ['ArrowUp', 'Enter']) {
+        expect(press(el.shadowRoot!.querySelector('.hour')!, key, { isComposing: true }), key).to.equal(false);
+      }
+
+      expect(events).to.deep.equal([]);
     });
 
     it('keeps the popup open after a date-time date pick and closes with Done', async () => {
@@ -662,7 +1060,6 @@ for (const fixture of fixtures) {
       expect(events.map(event => event.type)).to.deep.equal(['wa-show', 'input', 'change']);
 
       const done = el.shadowRoot!.querySelector('.done') as HTMLButtonElement;
-      expect(done.hidden).to.equal(false);
       done.click();
       await settle(el);
       expect(el.open).to.equal(false);
@@ -706,7 +1103,7 @@ for (const fixture of fixtures) {
       events.length = 0;
       await openPopup(el);
       events.length = 0;
-      (el.shadowRoot!.querySelector('.clear-action') as HTMLButtonElement).click();
+      (el.shadowRoot!.querySelector('.clear') as HTMLButtonElement).click();
       await settle(el);
       expect(el.value).to.equal('');
       expect(el.open).to.equal(false);
@@ -719,7 +1116,7 @@ for (const fixture of fixtures) {
       );
 
       expect(inputOf(readOnly).readOnly).to.equal(true);
-      expect((readOnly.shadowRoot!.querySelector('[part~="toggle-button"]') as HTMLButtonElement).disabled).to.equal(
+      expect((readOnly.shadowRoot!.querySelector('[part~="expand-button"]') as HTMLButtonElement).disabled).to.equal(
         true,
       );
       expect(part(readOnly, 'clear-button')).to.equal(null);
@@ -737,7 +1134,7 @@ for (const fixture of fixtures) {
         html`<wa-pcs-date-input disabled value="2026-10-10" locale="en-US"></wa-pcs-date-input>`,
       );
       expect(inputOf(disabled).disabled).to.equal(true);
-      expect((disabled.shadowRoot!.querySelector('[part~="toggle-button"]') as HTMLButtonElement).disabled).to.equal(
+      expect((disabled.shadowRoot!.querySelector('[part~="expand-button"]') as HTMLButtonElement).disabled).to.equal(
         true,
       );
       inputOf(disabled).click();
@@ -747,12 +1144,90 @@ for (const fixture of fixtures) {
       expect(disabled.open).to.equal(false);
     });
 
+    it('supports open property and attribute transitions, cancellation, Escape and reconnect', async () => {
+      const wrapper = await render(
+        html`<div><wa-pcs-date-input locale="en-US" value="2026-10-10"></wa-pcs-date-input></div>`,
+      );
+      const el = wrapper.querySelector('wa-pcs-date-input') as WaPcsDateInput;
+      await settle(el);
+      const events = track(el, ['wa-show', 'wa-hide']);
+
+      el.setAttribute('open', '');
+      await settle(el);
+      expect(el.open).to.equal(true);
+      expect(el.hasAttribute('open')).to.equal(true);
+
+      el.removeAttribute('open');
+      await settle(el);
+      expect(el.open).to.equal(false);
+      expect(el.hasAttribute('open')).to.equal(false);
+
+      el.open = true;
+      await settle(el);
+      expect(el.hasAttribute('open')).to.equal(true);
+      inputOf(el).dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, composed: true, cancelable: true }),
+      );
+      await settle(el);
+      expect(el.open).to.equal(false);
+      expect(el.hasAttribute('open')).to.equal(false);
+      expect(events.map(event => event.type)).to.deep.equal(['wa-show', 'wa-hide', 'wa-show', 'wa-hide']);
+
+      let cancelShow = true;
+      const onShow = (event: Event) => {
+        if (cancelShow) {
+          event.preventDefault();
+        }
+      };
+      let cancelHide = true;
+      const onHide = (event: Event) => {
+        if (cancelHide) {
+          event.preventDefault();
+        }
+      };
+      el.addEventListener('wa-show', onShow);
+      el.addEventListener('wa-hide', onHide);
+
+      el.open = true;
+      await settle(el);
+      expect(el.open).to.equal(false);
+      cancelShow = false;
+      el.open = true;
+      await settle(el);
+      expect(el.open).to.equal(true);
+      cancelHide = true;
+      el.open = false;
+      await settle(el);
+      expect(el.open).to.equal(true);
+      expect(el.hasAttribute('open')).to.equal(true);
+      cancelHide = false;
+      el.open = false;
+      await settle(el);
+      expect(el.open).to.equal(false);
+      el.removeEventListener('wa-show', onShow);
+      el.removeEventListener('wa-hide', onHide);
+
+      await openPopup(el);
+      el.remove();
+      await settle(el);
+      expect(el.open).to.equal(false);
+      wrapper.append(el);
+      await settle(el);
+      await openPopup(el);
+      expect(el.open).to.equal(true);
+      expect(el.hasAttribute('open')).to.equal(true);
+      await el.hide();
+      await settle(el);
+      expect(el.open).to.equal(false);
+      wrapper.remove();
+    });
+
     it('localizes for Bulgarian, applies labels overrides and per-class defaultLabels', async () => {
       const bg = await render(html`<wa-pcs-date-input lang="bg" locale="bg" value="2026-10-10"></wa-pcs-date-input>`);
 
       expect(inputOf(bg).value).to.match(/^10\.10\.2026/);
       expect(
-        (bg.shadowRoot!.querySelector('[part~="toggle-button"]') as HTMLButtonElement).getAttribute('aria-label'),
+        (bg.shadowRoot!.querySelector('[part~="expand-button"]') as HTMLButtonElement).getAttribute('aria-label'),
       ).to.equal('Изберете дата');
       expect(part(bg, 'popup')!.getAttribute('aria-label')).to.equal('Изберете дата');
 
@@ -775,7 +1250,7 @@ for (const fixture of fixtures) {
       el.labels = { chooseDate: 'Pick a date', clearEntry: 'Erase' };
       await el.updateComplete;
       expect(
-        (el.shadowRoot!.querySelector('[part~="toggle-button"]') as HTMLButtonElement).getAttribute('aria-label'),
+        (el.shadowRoot!.querySelector('[part~="expand-button"]') as HTMLButtonElement).getAttribute('aria-label'),
       ).to.equal('Pick a date');
       expect(
         (el.shadowRoot!.querySelector('[part~="clear-button"]') as HTMLButtonElement).getAttribute('aria-label'),
@@ -784,7 +1259,7 @@ for (const fixture of fixtures) {
       el.setAttribute('labels', '{bad json');
       await el.updateComplete;
       expect(
-        (el.shadowRoot!.querySelector('[part~="toggle-button"]') as HTMLButtonElement).getAttribute('aria-label'),
+        (el.shadowRoot!.querySelector('[part~="expand-button"]') as HTMLButtonElement).getAttribute('aria-label'),
       ).to.equal('Choose date');
 
       dateInputCtor().defaultLabels = { chooseDate: 'Pick!' };
@@ -792,19 +1267,19 @@ for (const fixture of fixtures) {
       try {
         await el.updateComplete;
         expect(
-          (el.shadowRoot!.querySelector('[part~="toggle-button"]') as HTMLButtonElement).getAttribute('aria-label'),
+          (el.shadowRoot!.querySelector('[part~="expand-button"]') as HTMLButtonElement).getAttribute('aria-label'),
         ).to.equal('Pick!');
 
         el.labels = { chooseDate: 'Pick a date' };
         await el.updateComplete;
         expect(
-          (el.shadowRoot!.querySelector('[part~="toggle-button"]') as HTMLButtonElement).getAttribute('aria-label'),
+          (el.shadowRoot!.querySelector('[part~="expand-button"]') as HTMLButtonElement).getAttribute('aria-label'),
         ).to.equal('Pick a date');
 
         el.removeAttribute('labels');
         await el.updateComplete;
         expect(
-          (el.shadowRoot!.querySelector('[part~="toggle-button"]') as HTMLButtonElement).getAttribute('aria-label'),
+          (el.shadowRoot!.querySelector('[part~="expand-button"]') as HTMLButtonElement).getAttribute('aria-label'),
         ).to.equal('Pick!');
       } finally {
         dateInputCtor().defaultLabels = {};
@@ -863,3 +1338,60 @@ for (const fixture of fixtures) {
     });
   });
 }
+
+// `click()` skips the focus that a pointer gives to an element before the click.
+describe('wa-pcs-date-input with a real pointer and keyboard', () => {
+  afterEach(() => resetMouse());
+
+  const press = async (el: WaPcsDateInput, target: Element) => {
+    await clickOnElement(target);
+    await settle(el);
+  };
+  const dayOf = (el: WaPcsDateInput, iso: string) => pickerOf(el).shadowRoot!.querySelector(`.day[data-iso="${iso}"]`)!;
+
+  it('submits the day of another month that was clicked, and gives focus back to the field', async () => {
+    const form = await clientFixture<HTMLFormElement>(
+      html`<form><wa-pcs-date-input name="day" locale="en-US" value="2026-10-14"></wa-pcs-date-input></form>`,
+    );
+    const el = form.querySelector<WaPcsDateInput>('wa-pcs-date-input')!;
+    const events = track(el, ['input', 'change']);
+    await press(el, inputOf(el));
+    expect(el.open).to.equal(true);
+    await press(el, dayOf(el, '2026-09-30'));
+    expect([el.value, new FormData(form).get('day'), events.length]).to.deep.equal(['2026-09-30', '2026-09-30', 2]);
+    expect([el.open, el.shadowRoot!.activeElement === inputOf(el)]).to.deep.equal([false, true]);
+  });
+
+  it('keeps focus on the chosen day while a time may follow', async () => {
+    const el = await clientFixture<WaPcsDateInput>(
+      html`<wa-pcs-date-input mode="datetime" locale="en-US" value="2026-10-14T09:00"></wa-pcs-date-input>`,
+    );
+    await press(el, inputOf(el));
+    await press(el, dayOf(el, '2026-11-03'));
+    expect([el.value, el.open]).to.deep.equal(['2026-11-03T09:00', true]);
+    expect(pickerOf(el).shadowRoot!.activeElement).to.equal(dayOf(el, '2026-11-03'));
+  });
+
+  it('closes on Escape with focus in the field, and on a click outside with focus there', async () => {
+    const el = await clientFixture<WaPcsDateInput>(
+      html`<wa-pcs-date-input locale="en-US" value="2026-10-14"></wa-pcs-date-input>`,
+    );
+    const outside = document.createElement('input');
+    outside.style.cssText = 'position: fixed; right: 0; bottom: 0; width: 3rem;';
+    document.body.append(outside);
+
+    await press(el, inputOf(el));
+    await sendKeys({ press: 'ArrowDown' });
+    await settle(el);
+    expect(el.shadowRoot!.activeElement).to.equal(pickerOf(el));
+    await sendKeys({ press: 'Escape' });
+    await settle(el);
+    expect([el.open, el.shadowRoot!.activeElement === inputOf(el)]).to.deep.equal([false, true]);
+
+    await press(el, inputOf(el));
+    expect(el.open).to.equal(true);
+    await press(el, outside);
+    expect([el.open, document.activeElement === outside, el.value]).to.deep.equal([false, true, '2026-10-14']);
+    outside.remove();
+  });
+});

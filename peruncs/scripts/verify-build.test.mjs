@@ -68,7 +68,8 @@ function makeFixture() {
     'llms.txt': `# Demo\n\n- ${TAG}\n`,
     'ssr/all.js': 'export {};\n',
     'ssr/all.d.ts': `export * from '../components/${SLUG}/${SLUG}.js';\n`,
-    'ssr/render-string.js': "export function renderString(html) { return `<div>${html}<template shadowrootmode=\"open\"></template></div>`; }\n",
+    'ssr/render-string.js':
+      'export function renderString(html) { return `<div>${html}<template shadowrootmode="open"></template></div>`; }\n',
     'assets/grammars/LICENSE': 'MIT\n',
     'assets/grammars/grammar.js': 'export default {};\n',
     'skills/webawesome/SKILL.md': `---\nname: webawesome\ndescription: demo\n---\n# Demo\n\nSee ${TAG}.\n`,
@@ -79,7 +80,10 @@ function makeFixture() {
   for (const tree of ['dist', 'dist-cdn']) {
     for (const [rel, content] of Object.entries(shared)) write(path.join(packageDir, tree, rel), content);
     write(path.join(packageDir, tree, 'components', SLUG, `${SLUG}.js`), `export const demo = '${tree}';\n`);
-    write(path.join(packageDir, tree, 'react', SLUG, 'index.js'), `export { default as WaPcsDemo } from '../../components/${SLUG}/${SLUG}.js';\n`);
+    write(
+      path.join(packageDir, tree, 'react', SLUG, 'index.js'),
+      `export { default as WaPcsDemo } from '../../components/${SLUG}/${SLUG}.js';\n`,
+    );
     write(path.join(packageDir, tree, 'react', SLUG, 'index.d.ts'), 'export declare const WaPcsDemo: unknown;\n');
   }
   return { root, packageDir, config };
@@ -112,7 +116,8 @@ test('verify-build passes on a complete fixture and blocks negative fixtures', a
 
     // Broken SSR import.
     const ssr = path.join(packageDir, 'dist', 'ssr', 'render-string.js');
-    const savedSsr = "export function renderString(html) { return `<div>${html}<template shadowrootmode=\"open\"></template></div>`; }\n";
+    const savedSsr =
+      'export function renderString(html) { return `<div>${html}<template shadowrootmode="open"></template></div>`; }\n';
     writeFileSync(ssr, "throw new Error('broken SSR import');\n");
     const broken = await verifyBuild(options);
     assert.equal(broken.ok, false);
@@ -121,7 +126,10 @@ test('verify-build passes on a complete fixture and blocks negative fixtures', a
 
     // Missing manifest tag.
     const webTypesFile = path.join(packageDir, 'dist-cdn', 'web-types.json');
-    writeFileSync(webTypesFile, JSON.stringify({ name: '@peruncs/webawesome', contributions: { html: { elements: [] } } }));
+    writeFileSync(
+      webTypesFile,
+      JSON.stringify({ name: '@peruncs/webawesome', contributions: { html: { elements: [] } } }),
+    );
     const missingTag = await verifyBuild(options);
     assert.equal(missingTag.ok, false);
     assert.ok(missingTag.errors.some(error => error.includes(`dist-cdn/web-types.json is missing ${TAG}`)));

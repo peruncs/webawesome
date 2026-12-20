@@ -25,11 +25,14 @@ concurrency:
 
 jobs:
   deploy:
-    name: Verify release and deploy Pages
+    name: Check the release and deploy Pages
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
+    env:
+      VERSION: ${{ inputs.version }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -39,120 +42,24 @@ jobs:
           node-version: 26.x
           registry-url: https://registry.npmjs.org
       - uses: actions/configure-pages@v5
-      - name: Verify version, tag commit, registry and archive
+      - name: Resolve the release from its tag
+        id: identity
+        run: node peruncs/scripts/release-identity.mjs --version "$VERSION" --config-out "$RUNNER_TEMP/assets/release.json"
+      - name: Check the saved assets and npm
         env:
-          VERSION: ${{ inputs.version }}
+          TAG: ${{ steps.identity.outputs.tag }}
+          COMMIT: ${{ steps.identity.outputs.commit }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          if [ "${GITHUB_EVENT_NAME:-}" = "workflow_dispatch" ]; then
-            if [ "${GITHUB_REF_TYPE:-}" != "branch" ]; then
-              echo "Pages resume must run from main or maintenance/v*" >&2
-              exit 1
-            fi
-            case "${GITHUB_REF_NAME:-}" in
-              main|maintenance/v*) ;;
-              *) echo "Pages resume must run from main or maintenance/v* (found ${GITHUB_REF_NAME:-unknown})" >&2; exit 1 ;;
-            esac
-          fi
-          ASSETS="$RUNNER_TEMP/release-assets"
-          mkdir -p "$ASSETS"
-          CONFIG_JSON="$(node peruncs/scripts/release-config.mjs --json)"
-          CONFIG_VERSION="$(node -e 'const d = JSON.parse(process.argv[1]); if (!d.ok) process.exit(1); console.log(d.version);' "$CONFIG_JSON")"
-          if [ "$CONFIG_VERSION" != "$VERSION" ]; then
-            echo "Version $VERSION does not match release config $CONFIG_VERSION" >&2
-            exit 1
-          fi
-          TAG="pcs-v${VERSION}"
-          git fetch --no-tags --force origin '+refs/heads/main:refs/remotes/origin/main' '+refs/heads/maintenance/*:refs/remotes/origin/maintenance/*' '+refs/tags/*:refs/tags/*'
-          TAG_COMMIT="$(git rev-parse "$TAG^{commit}")"
-          REACHABLE="false"
-          for REF in HEAD $(git for-each-ref --format='%(refname)' refs/remotes/origin/main refs/remotes/origin/maintenance/); do
-            if git merge-base --is-ancestor "$TAG_COMMIT" "$REF"; then REACHABLE="true"; break; fi
-          done
-          if [ "$REACHABLE" != "true" ]; then
-            echo "Tag $TAG commit is not reachable from main, maintenance/v* or the dispatched HEAD" >&2
-            exit 1
-          fi
-          export TAG_COMMIT
-          gh release download "$TAG" --dir "$ASSETS" --pattern evidence.json --pattern pages.tar.gz --pattern candidate.tgz
-          node -e '
-            const fs = require("node:fs"), crypto = require("node:crypto");
-            const dir = process.argv[1];
-            const evidence = JSON.parse(fs.readFileSync(dir + "/evidence.json", "utf8"));
-            const version = process.env.VERSION;
-            if (evidence.version !== version || evidence.package !== "@peruncs/webawesome") throw new Error("evidence identity mismatch");
-            if (evidence.tag !== "pcs-v" + version) throw new Error("evidence tag mismatch");
-            if (evidence.releaseMode !== "bootstrap" && evidence.releaseMode !== "oidc") throw new Error("evidence releaseMode is invalid");
-            const digest = (file, algorithm) => crypto.createHash(algorithm).update(fs.readFileSync(dir + "/" + file)).digest("hex");
-            if (digest("pages.tar.gz", "sha256") !== evidence.pagesSha256) throw new Error("Pages archive digest mismatch");
-            if (digest("candidate.tgz", "sha256") !== evidence.candidateSha256) throw new Error("candidate archive digest mismatch");
-            if (!/^[0-9a-f]{40}$/.test(String(evidence.commit || ""))) throw new Error("evidence commit is invalid");
-            if (evidence.commit !== process.env.TAG_COMMIT) throw new Error("evidence commit does not match the release tag commit");
-            const integrity = "sha512-" + crypto.createHash("sha512").update(fs.readFileSync(dir + "/candidate.tgz")).digest("base64");
-            if (integrity !== evidence.npmIntegrity) throw new Error("candidate npmIntegrity mismatch");
-          ' "$ASSETS"
-          INFO="$(npm view "@peruncs/webawesome@${VERSION}" version dist.integrity --json)"
-          node -e '
-            const info = JSON.parse(process.argv[1]);
-            const fs = require("node:fs");
-            const evidence = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
-            if (info.version !== process.env.VERSION || info["dist.integrity"] !== evidence.npmIntegrity) throw new Error("registry integrity mismatch");
-          ' "$INFO" "$ASSETS/evidence.json"
-          LATEST="$(npm view @peruncs/webawesome dist-tags.latest)"
-          if [ "$LATEST" != "$VERSION" ]; then
-            echo "npm latest is $LATEST, expected $VERSION" >&2
-            exit 1
-          fi
-          BASE="https://cdn.jsdelivr.net/npm/@peruncs/webawesome@${VERSION}/dist-cdn"
-          for path in webawesome.loader.js styles/webawesome.css; do
-            curl -fsSIL --retry 5 --retry-delay 5 "$BASE/$path" > /dev/null
-          done
-          mkdir -p "$RUNNER_TEMP/site" "$RUNNER_TEMP/package"
+          ASSETS="$RUNNER_TEMP/assets"
+          gh release download "$TAG" --dir "$ASSETS" --pattern candidate.tgz --pattern pages.tar.gz --pattern evidence.json
+          node peruncs/scripts/release-evidence.mjs verify --dir "$ASSETS" --config "$ASSETS/release.json" --commit "$COMMIT"
+          node peruncs/scripts/registry-state.mjs wait --version "$VERSION" --evidence "$ASSETS/evidence.json" \
+            --config "$ASSETS/release.json"
+          node peruncs/scripts/promotion-policy.mjs require-latest --version "$VERSION"
+          mkdir -p "$RUNNER_TEMP/site"
           tar -C "$RUNNER_TEMP/site" -xzf "$ASSETS/pages.tar.gz"
-          tar -C "$RUNNER_TEMP/package" -xzf "$ASSETS/candidate.tgz"
-          node peruncs/scripts/stage-release.mjs --check --out "$RUNNER_TEMP/package/package" --pages-dir "$RUNNER_TEMP/site"
-          node -e '
-            const fs = require("node:fs"), path = require("node:path");
-            const site = process.argv[1];
-            const pkg = process.argv[2];
-            const version = process.env.VERSION;
-            const config = JSON.parse(fs.readFileSync("peruncs/release.json", "utf8"));
-            const required = ["index.html", ...config.components.map(tag => "components/" + tag.replace(/^wa-/, "") + "/index.html")];
-            for (const file of required) {
-              const full = path.join(site, file);
-              if (!fs.existsSync(full) || fs.statSync(full).size === 0) throw new Error("Missing Pages route " + file);
-            }
-            const cdnRoot = path.join(pkg, "dist-cdn");
-            if (!fs.existsSync(path.join(cdnRoot, "webawesome.loader.js"))) throw new Error("Extracted package has no dist-cdn loader");
-            const htmlFiles = [];
-            const walk = dir => {
-              for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-                const full = path.join(dir, entry.name);
-                if (entry.isDirectory()) walk(full);
-                else if (entry.name.endsWith(".html")) htmlFiles.push(full);
-              }
-            };
-            walk(site);
-            if (htmlFiles.length < required.length) throw new Error("Pages site has too few HTML pages");
-            let cdnRefs = 0;
-            for (const file of htmlFiles) {
-              const html = fs.readFileSync(file, "utf8");
-              if (html.includes("dist-cdn/dist-cdn")) throw new Error("Duplicate dist-cdn in " + file);
-              if (/ka-f\.webawesome\.com/.test(html)) throw new Error("Stale upstream CDN URL in " + file);
-              if (/@awesome\.me\/webawesome/.test(html)) throw new Error("Stale upstream package URL in " + file);
-              const re = /https:\/\/cdn\.jsdelivr\.net\/npm\/@peruncs\/webawesome@([^/\s"\x27<>)]+)\/dist-cdn\/([^\s"\x27<>)#?]+)/g;
-              let match;
-              while ((match = re.exec(html))) {
-                if (match[1] !== version) throw new Error("Stale CDN version " + match[1] + " in " + file);
-                const rel = decodeURIComponent(match[2]).replace(/\/$/, "");
-                if (!rel || rel === "dist-cdn") continue;
-                if (!fs.existsSync(path.join(cdnRoot, rel))) throw new Error("Pages asset does not resolve in dist-cdn: " + rel + " (" + file + ")");
-                cdnRefs += 1;
-              }
-            }
-            if (cdnRefs === 0) throw new Error("Pages site does not reference the extracted dist-cdn");
-          ' "$RUNNER_TEMP/site" "$RUNNER_TEMP/package/package"
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3
         with:

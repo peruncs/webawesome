@@ -1,0 +1,34 @@
+<h3>Orders</h3>
+<wa-pcs-data-grid id="orders" density="compact" selectable zebra>
+  <div data-grid-actions><button type="button">Archive</button></div>
+  <table>
+    <thead>
+      <tr>
+        <th>
+          <wa-checkbox><span class="wa-visually-hidden">Select all</span></wa-checkbox>
+        </th>
+        <th>Number</th>
+        <th data-col="status" aria-sort="ascending"><button type="button">Status</button></th>
+        <th class="wa-text-end">Total</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr data-row-id="1001">
+        <td>
+          <wa-checkbox><span class="wa-visually-hidden">Select order 1001</span></wa-checkbox>
+        </td>
+        <td>#1001</td>
+        <td>Open</td>
+        <td class="wa-text-end">120.00</td>
+      </tr>
+      <tr data-row-id="1002">
+        <td>
+          <wa-checkbox><span class="wa-visually-hidden">Select order 1002</span></wa-checkbox>
+        </td>
+        <td>#1002</td>
+        <td>Paid</td>
+        <td class="wa-text-end">80.00</td>
+      </tr>
+    </tbody>
+  </table>
+</wa-pcs-data-grid>

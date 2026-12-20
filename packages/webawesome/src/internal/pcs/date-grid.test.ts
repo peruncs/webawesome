@@ -30,9 +30,33 @@ describe('pcs date-grid logic', () => {
     expect(grid.parseDateTime('2026-10-10')).to.deep.equal({ date: '2026-10-10', time: null });
     expect(grid.parseDateTime('2026-10-10T14:30')).to.deep.equal({ date: '2026-10-10', time: '14:30' });
     expect(grid.parseDateTime('2026-10-10 14:30:15')).to.deep.equal({ date: '2026-10-10', time: '14:30' });
+    expect(grid.parseDateTime('2026-10-10T14:30:59')).to.deep.equal({ date: '2026-10-10', time: '14:30' });
     expect(grid.parseDateTime('2026-10-10T24:00')).to.equal(null);
     expect(grid.parseDateTime('2026-10-10T12:60')).to.equal(null);
+    expect(grid.parseDateTime('2026-10-10T12:30:60')).to.equal(null);
+    expect(grid.parseDateTime('2026-10-10T12:30:99')).to.equal(null);
     expect(grid.parseDateTime('2026-02-30')).to.equal(null);
+  });
+
+  it('normalizeDateBound and normalizeDateTimeBound share one strict parser', () => {
+    expect(grid.normalizeDateBound('2026-10-15')).to.equal('2026-10-15');
+    expect(grid.normalizeDateBound(' 2026-10-15 ')).to.equal('2026-10-15');
+    expect(grid.normalizeDateBound('2026-10-15T12:30')).to.equal('2026-10-15');
+    for (const bad of ['2026-10-15garbage', '2026-10-15T25:00', '2026-02-30', '', null, undefined, 20261015]) {
+      expect(grid.normalizeDateBound(bad)).to.equal('', String(bad));
+    }
+
+    expect(grid.normalizeDateTimeBound('2026-10-15T12:30')).to.equal('2026-10-15T12:30');
+    expect(grid.normalizeDateTimeBound('2026-10-15 12:30:59')).to.equal('2026-10-15T12:30');
+    for (const bad of [
+      '2026-10-15garbage',
+      '2026-10-15T12:30:60',
+      '2026-10-15T12:30garbage',
+      '2026-10-15T12:60',
+      null,
+    ]) {
+      expect(grid.normalizeDateTimeBound(bad)).to.equal('', String(bad));
+    }
   });
 
   it('addDays and addMonths cross month, year and leap boundaries', () => {
@@ -44,6 +68,33 @@ describe('pcs date-grid logic', () => {
     expect(grid.addMonths('2026-01-15', -1)).to.equal('2025-12-15');
     expect(grid.addMonths('2026-10-10', 24)).to.equal('2028-10-10');
     expect(grid.addMonths('2026-10-10', -120)).to.equal('2016-10-10');
+  });
+
+  it('weekdayNames uses distinct narrow labels for long short-form locales only', () => {
+    // Engines ship different Arabic short names: Chromium's are all long, some of WebKit's have three letters.
+    const saturday = Date.UTC(2001, 0, 6);
+    const arabic = (weekday: 'short' | 'narrow' | 'long') =>
+      Array.from({ length: 7 }, (_, day) =>
+        new Intl.DateTimeFormat('ar', { weekday, timeZone: 'UTC' }).format(saturday + day * 86_400_000),
+      );
+    const allLong = arabic('short').every(name => name.length > 4);
+    const names = grid.weekdayNames('ar', 6);
+    expect(names.map(name => name.short)).to.deep.equal(arabic(allLong ? 'narrow' : 'short'));
+    expect(names.map(name => name.long)).to.deep.equal(arabic('long'));
+    expect(grid.weekdayNames('en-US', 1).map(name => name.short)).to.deep.equal([
+      'Mon',
+      'Tue',
+      'Wed',
+      'Thu',
+      'Fri',
+      'Sat',
+      'Sun',
+    ]);
+    for (const locale of ['lv', 'sw', 'km']) {
+      const names = grid.weekdayNames(locale, 1);
+
+      expect(new Set(names.map(name => name.short)).size).to.equal(7);
+    }
   });
 
   it('monthGrid is six aligned weeks starting on the requested weekday', () => {
@@ -92,6 +143,7 @@ describe('pcs date-grid logic', () => {
     expect(grid.parseInterval('2026-10-05/2026-10-01')).to.equal(null);
     expect(grid.parseInterval('2026-10-01')).to.equal(null);
     expect(grid.parseInterval('2026-10-01/2026-10-02/2026-10-03')).to.equal(null);
+    expect(grid.parseInterval('2026-10-01T14:30/2026-10-05T16:00')).to.deep.equal(['2026-10-01', '2026-10-05']);
     expect(grid.isBetween('2026-10-03', '2026-10-01', '2026-10-05')).to.equal(true);
     expect(grid.isBetween('2026-10-01', '2026-10-01', '2026-10-05')).to.equal(false);
     expect(grid.isBetween('2026-10-03', '2026-10-01', '')).to.equal(false);
@@ -311,14 +363,11 @@ describe('pcs date-grid logic', () => {
   });
 
   it('nextCursor moves by day, week, month and year per view', () => {
-    const days = (key: string, options = {}) => grid.nextCursor('days', key, '2026-10-14', { firstDay: 1, ...options }); // a Wednesday
+    const days = (key: string, options = {}) => grid.nextCursor('days', key, '2026-10-14', options); // a Wednesday
     expect(days('ArrowRight')).to.equal('2026-10-15');
     expect(days('ArrowLeft')).to.equal('2026-10-13');
     expect(days('ArrowDown')).to.equal('2026-10-21');
     expect(days('ArrowUp')).to.equal('2026-10-07');
-    expect(days('Home')).to.equal('2026-10-12', 'Monday-first week start');
-    expect(days('End')).to.equal('2026-10-18');
-    expect(days('Home', { firstDay: 0 })).to.equal('2026-10-11', 'Sunday-first week start');
     expect(days('PageDown')).to.equal('2026-11-14');
     expect(days('PageUp', { shift: true })).to.equal('2025-10-14');
     expect(days('ArrowRight', { rtl: true })).to.equal('2026-10-13', 'right-to-left flips the arrows');
@@ -330,30 +379,67 @@ describe('pcs date-grid logic', () => {
     expect(days('Tab')).to.equal(null);
     expect(days('a')).to.equal(null);
 
-    expect(grid.nextCursor('months', 'ArrowDown', '2026-10-14')).to.equal('2027-01-14');
+    expect(grid.nextCursor('months', 'ArrowDown', '2026-10-14')).to.equal('2027-02-14', 'four months to a row');
     expect(grid.nextCursor('months', 'Home', '2026-10-14')).to.equal('2026-01-14');
     expect(grid.nextCursor('months', 'End', '2026-10-14')).to.equal('2026-12-14');
     expect(grid.nextCursor('months', 'ArrowRight', '2026-10-14', { rtl: true })).to.equal('2026-09-14');
     expect(grid.nextCursor('years', 'ArrowRight', '2026-10-14')).to.equal('2027-10-14');
-    expect(grid.nextCursor('years', 'ArrowDown', '2026-10-14')).to.equal('2029-10-14');
+    expect(grid.nextCursor('years', 'ArrowDown', '2026-10-14')).to.equal('2030-10-14', 'four years to a row');
     expect(grid.nextCursor('years', 'PageUp', '2026-10-14')).to.equal('2016-10-14');
     expect(grid.nextCursor('years', 'Home', '2026-10-14')).to.equal(null);
     expect(grid.nextCursor('months', 'ArrowUp', 'not-a-date')).to.equal(null);
   });
 
-  it('nextCursor handles an unknown view defensively', () => {
-    expect(grid.nextCursor('nonsense' as never, 'ArrowUp', '2026-10-14')).to.equal(null);
+  it('weekOf starts on the requested weekday', () => {
+    const ends = (firstDay: number) => [0, 6].map(index => grid.weekOf('2026-10-14', firstDay)[index]);
+    expect(ends(1)).to.deep.equal(['2026-10-12', '2026-10-18']);
+    expect(ends(0)).to.deep.equal(['2026-10-11', '2026-10-17']);
   });
 
-  it('dayMarks describes selection, range band and cursor for a cell', () => {
-    const range = { range: true, from: '2026-10-08', to: '2026-10-15', today: '2026-10-10', cursor: '2026-10-12' };
+  it('has no day before the year 1000 or after 9999', () => {
+    const [first, last] = ['1000-01-01', '9999-12-31'];
+    expect([grid.addDays(first, -1), grid.addMonths(first, -1), grid.addMonths(first, -120)]).to.deep.equal([
+      '',
+      '',
+      '',
+    ]);
+    expect([grid.addDays(last, 1), grid.addMonths(last, 1), grid.addMonths(last, 120)]).to.deep.equal(['', '', '']);
+    expect([grid.addDays(first, 1), grid.addMonths(last, -1)]).to.deep.equal(['1000-01-02', '9999-11-30']);
+    expect(grid.nextCursor('days', 'ArrowLeft', first)).to.equal('');
+    expect(grid.nextCursor('years', 'PageDown', last)).to.equal('');
+    expect(grid.isUnavailable('', { min: '', max: '' })).to.equal(true);
+
+    // 1000-01-01 is a Wednesday and 9999-12-31 a Friday.
+    const start = grid.monthGrid(first, 1);
+    expect(start.slice(0, 3).map(cell => cell.iso)).to.deep.equal(['', '', first]);
+    const end = grid.monthGrid(last, 1);
+    expect(end.filter(cell => cell.iso).pop()!.iso).to.equal(last);
+    expect([start.length, end.length]).to.deep.equal([42, 42]);
+    expect(grid.weekOf(last, 1)).to.deep.equal(['9999-12-27', '9999-12-28', '9999-12-29', '9999-12-30', last, '', '']);
+  });
+
+  it('isUnavailable combines open bounds with the custom check', () => {
+    const limits = { min: '2026-10-05', max: '', isDateDisabled: (iso: string) => iso.endsWith('-12') };
+    expect(grid.isUnavailable('2026-10-04', limits)).to.equal(true);
+    expect(grid.isUnavailable('2026-10-05', limits)).to.equal(false);
+    expect(grid.isUnavailable('2030-01-12', limits)).to.equal(true);
+    expect(grid.isUnavailable('2030-01-13', limits)).to.equal(false);
+  });
+
+  it('resolveLocale skips missing and malformed locales', () => {
+    expect(grid.resolveLocale('', 'de-de')).to.equal('de-DE');
+    expect(grid.resolveLocale('not a locale', 'bg')).to.equal('bg');
+    expect(grid.resolveLocale('', '')).to.equal('en');
+  });
+
+  it('dayMarks describes selection, range band and today for a cell', () => {
+    const range = { range: true, from: '2026-10-08', to: '2026-10-15', today: '2026-10-10' };
     expect(grid.dayMarks('2026-10-08', range)).to.deep.equal({
       selected: true,
       inRange: false,
       rangeStart: true,
       rangeEnd: false,
       today: false,
-      current: false,
     });
     expect(grid.dayMarks('2026-10-10', range)).to.deep.equal({
       selected: false,
@@ -361,9 +447,7 @@ describe('pcs date-grid logic', () => {
       rangeStart: false,
       rangeEnd: false,
       today: true,
-      current: false,
     });
-    expect(grid.dayMarks('2026-10-12', range).current).to.equal(true);
     expect(grid.dayMarks('2026-10-15', range).rangeEnd).to.equal(true);
     expect(grid.dayMarks('2026-10-16', range).inRange).to.equal(false);
 
@@ -381,18 +465,11 @@ describe('pcs date-grid logic', () => {
     ]).to.deep.equal([true, false]);
 
     // single mode
-    expect(grid.dayMarks('2026-10-10', { single: '2026-10-10' }).selected).to.equal(true);
-    expect(grid.dayMarks('2026-10-11', { single: '2026-10-10' }).selected).to.equal(false);
-    expect(grid.dayMarks('2026-10-10', { range: true, single: '2026-10-10' }).selected).to.equal(
-      false,
-      'single value is ignored in range mode',
-    );
+    expect(grid.dayMarks('2026-10-10', { from: '2026-10-10' })).to.include({ selected: true, rangeStart: false });
   });
 
   it('UTC focus helpers use UTC calendar fields', () => {
     const date = grid.isoToUtcDate('2026-10-10');
     expect(date.toISOString()).to.equal('2026-10-10T00:00:00.000Z');
-    expect(grid.utcDateToIso(date)).to.equal('2026-10-10');
-    expect(grid.utcDateToIso(new Date(NaN))).to.equal('');
   });
 });

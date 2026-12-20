@@ -1,0 +1,22 @@
+<label for="crop-file">Choose an image</label>
+<input id="crop-file" type="file" accept="image/*" />
+<wa-pcs-image-cropper id="cropper" aspect-ratio="1"></wa-pcs-image-cropper>
+<script type="module">
+  const picker = document.getElementById('crop-file');
+  const cropper = document.getElementById('cropper');
+  cropper.aspectRatios = [
+    { label: 'Square', value: 1 },
+    { label: 'Wide', value: 16 / 9 },
+    { label: 'Free', value: null },
+  ];
+  picker.addEventListener('change', () => {
+    cropper.file = picker.files[0]; // the original File is never modified
+  });
+  cropper.addEventListener('wa-pcs-crop-apply', event => {
+    console.log(event.detail.crop); // { x, y, width, height } as fractions of the image
+  });
+  cropper.addEventListener('wa-pcs-crop-cancel', () => {
+    cropper.file = undefined;
+    picker.value = '';
+  });
+</script>

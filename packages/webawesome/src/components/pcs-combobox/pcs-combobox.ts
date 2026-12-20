@@ -1,69 +1,46 @@
-// cspell:ignore Perun
-
 import { html, isServer, nothing, type PropertyValues } from 'lit';
 import { customElement, property, query, state } from 'lit/decorators.js';
 import { classMap } from 'lit/directives/class-map.js';
-import { ifDefined } from 'lit/directives/if-defined.js';
+import { live } from 'lit/directives/live.js';
 import { WaClearEvent } from '../../events/clear.js';
 import { WaCreateEvent } from '../../events/create.js';
-import { WaHideEvent } from '../../events/hide.js';
-import { WaShowEvent } from '../../events/show.js';
+import type { WaRemoveEvent } from '../../events/remove.js';
 import { announce } from '../../internal/live-announcer.js';
-import { pcsLabelsConverter, samePcsLabels, sanitizePcsLabels, type PcsLabels } from '../../internal/pcs/labels.js';
+import controlStyles from '../../internal/pcs/control.styles.js';
+import { PcsLocalized } from '../../internal/pcs/localized.js';
+import { filterOptions } from '../../internal/pcs/option-filter.js';
+import { isComposingKey, PopupController } from '../../internal/pcs/popup-controller.js';
+import { pcsRequiredValidator } from '../../internal/pcs/required-validator.js';
+import { scrollIntoView } from '../../internal/scroll.js';
 import { HasSlotController } from '../../internal/slot.js';
 import { WebAwesomeFormAssociatedElement, type Validator } from '../../internal/webawesome-form-associated-element.js';
 import formControlStyles from '../../styles/component/form-control.styles.js';
+import segmentedFieldStyles from '../../styles/component/segmented-field.styles.js';
 import sizeStyles from '../../styles/component/size.styles.js';
-import { PcsLocalizeController, getPcsDefaultLabels, setPcsDefaultLabels } from '../../utilities/pcs-localize.js';
 import '../icon/icon.js';
 import '../popup/popup.js';
+import '../tag/tag.js';
 import styles from './pcs-combobox.styles.js';
 
-let nextOptionId = 0;
+/** A row of the listbox that can be active: an option, or the row that creates one. */
+type Row = HTMLOptionElement | 'create';
 
-const sameValues = (a: string[], b: string[]): boolean =>
+const isSame = (a: readonly string[], b: readonly string[]) =>
   a.length === b.length && a.every((value, index) => value === b[index]);
-const uniqueValues = (values: string[]): string[] => {
-  const seen = new Set<string>();
-  const out: string[] = [];
-
-  for (const value of values) {
-    if (!seen.has(value)) {
-      seen.add(value);
-      out.push(value);
-    }
-  }
-
-  return out;
-};
-
-const comboboxValidator = (): Validator => ({
-  observedAttributes: ['required'],
-  checkValidity(element) {
-    const control = element as unknown as WaPcsCombobox;
-    const values = control.value;
-    const hasValue = Array.isArray(values) ? values.length > 0 : values !== null && values !== '';
-
-    if (!control.required || hasValue) {
-      return { isValid: true, message: '', invalidKeys: [] };
-    }
-
-    return { isValid: false, message: control.localize.term('required'), invalidKeys: ['valueMissing'] };
-  },
-});
+const keepFocus = (event: Event) => event.preventDefault();
 
 /**
- * @summary Comboboxes pair a text field with a popup listbox, letting users filter and pick one or more options from
- *  light-DOM `<option>` children. They support free-text filtering, optional custom values, option creation, removable
- *  tags and native form submission.
+ * @summary Comboboxes pair a text field with a popup listbox, so users can filter and pick one or more options. They can
+ *  also accept text that matches no option, or create a new option from it.
  * @documentation https://peruncs.github.io/webawesome/components/pcs-combobox/
  * @status experimental
  * @since 1.0
  *
  * @dependency wa-icon
  * @dependency wa-popup
+ * @dependency wa-tag
  *
- * @slot - Native `<option>` elements. Each option may set `value`, text, `disabled`, `selected` and `hidden`.
+ * @slot - Native `<option>` elements. Each option may set `value`, `label`, text, `disabled`, `selected` and `hidden`.
  * @slot label - The combobox's label. Alternatively, you can use the `label` attribute.
  * @slot hint - Text that describes how to use the combobox. Alternatively, you can use the `hint` attribute.
  * @slot start - An element, such as `<wa-icon>`, placed at the start of the control.
@@ -72,99 +49,100 @@ const comboboxValidator = (): Validator => ({
  * @slot expand-icon - An icon to use in lieu of the default expand icon.
  *
  * @event blur - Emitted when the control loses focus.
- * @event change - Emitted after a user commits a value change, following the `input` event.
+ * @event change - Emitted when the user commits a new value, after `input`.
  * @event focus - Emitted when the control gains focus.
- * @event input - Emitted when a user commits a value change, including tag removal, option creation and cleared values.
- * @event wa-clear - Emitted when the clear button is activated. The event has no detail.
- * @event wa-create - Emitted before a new option is created from typed text. Call `event.preventDefault()` to cancel
- *  creation. The event `detail` contains `{ inputValue: string }`.
- * @event wa-hide - Emitted when the listbox closes.
+ * @event input - Emitted when the user commits a new value, including removed tags and created options. Text typed to
+ *  filter the options emits nothing.
+ * @event wa-clear - Emitted when the clear button is activated.
+ * @event {{ inputValue: string }} wa-create - Emitted before an option is created from the typed text. Call
+ *  `event.preventDefault()` to create nothing.
+ * @event wa-hide - Emitted when the listbox is about to close. Cancelable, except when the control is disabled.
  * @event wa-invalid - Emitted when the form control has been checked for validity and its constraints aren't satisfied.
- * @event wa-show - Emitted when the listbox opens.
+ * @event wa-show - Emitted when the listbox is about to open. Cancelable.
  *
- * @csspart form-control - The form control wrapper that contains the label, input and hint.
+ * @csspart form-control - The form control that wraps the label, control and hint.
  * @csspart form-control-label - The label.
- * @csspart form-control-input - The wrapper around the combobox input and listbox.
- * @csspart combobox - The bordered control box.
- * @csspart input-wrapper - The bordered control box, an alias of `combobox`.
+ * @csspart form-control-input - The control's wrapper.
+ * @csspart combobox - The bordered box that holds the tags, the input, the buttons and the slots.
+ * @csspart input-wrapper - The same box, under the name that Core's inputs use.
  * @csspart start - The container that wraps the `start` slot.
  * @csspart end - The container that wraps the `end` slot.
- * @csspart tags - The container that holds selected tags in multiple mode.
- * @csspart display-input - The text input that filters options and shows the selected label.
- * @csspart input - The internal `<input>` control, an alias of `display-input`.
+ * @csspart tags - The container that holds the tags of the selected options.
+ * @csspart tag - A tag, a `<wa-tag>`.
+ * @csspart tag__content - The tag's `content` part.
+ * @csspart tag__remove-button - The tag's `remove-button` part.
+ * @csspart tag__remove-button__button - The `button` part of the tag's remove button.
+ * @csspart input - The text `<input>`.
  * @csspart clear-button - The clear button.
- * @csspart expand-icon - The expand icon.
+ * @csspart expand-icon - The container that wraps the `expand-icon` slot.
  * @csspart listbox - The popup listbox.
- * @csspart no-results - The row shown when the current filter matches no options.
- * @csspart create-option - The row that creates a new option from the current query.
+ * @csspart no-results - The row shown when no option matches the typed text.
+ * @csspart create-option - The row that creates an option from the typed text.
  * @csspart hint - The hint's wrapper.
  *
- * @cssstate blank - The combobox has no selected value.
+ * @cssstate blank - The combobox has no value.
  */
 @customElement('wa-pcs-combobox')
-export default class WaPcsCombobox extends WebAwesomeFormAssociatedElement {
-  static css = [sizeStyles, formControlStyles, styles];
+export default class WaPcsCombobox extends PcsLocalized(WebAwesomeFormAssociatedElement) {
+  static css = [sizeStyles, formControlStyles, segmentedFieldStyles, controlStyles, styles];
 
   static shadowRootOptions = { ...WebAwesomeFormAssociatedElement.shadowRootOptions, delegatesFocus: true };
 
   static get validators(): Validator[] {
-    return isServer ? [] : [...super.validators, comboboxValidator()];
+    return isServer ? [] : [...super.validators, pcsRequiredValidator()];
   }
 
-  /** Default label overrides applied to every instance of this component. */
-  static get defaultLabels(): PcsLabels {
-    return getPcsDefaultLabels(WaPcsCombobox);
-  }
-
-  static set defaultLabels(value: PcsLabels) {
-    setPcsDefaultLabels(WaPcsCombobox, value);
-  }
-
-  assumeInteractionOn = ['blur', 'input'];
+  override assumeInteractionOn = ['blur', 'input'];
 
   private readonly hasSlotController = new HasSlotController(this, 'hint', 'label');
 
-  /** @internal Localization controller used by validators and templates. */
-  readonly localize = new PcsLocalizeController(this);
+  private readonly popup = new PopupController(this, {
+    available: () => !this.disabled,
+    opened: () => {
+      this.isFiltered = false;
+      this.requestUpdate();
 
-  @query('input') inputEl!: HTMLInputElement;
-  @query('.listbox') listboxEl?: HTMLElement;
+      if (!this.multiple && this.typed === null) {
+        this.input.select();
+      }
+    },
+    closed: () => {
+      this.typed = null;
+      this.active = null;
+      this.announced = '';
+      this.input.ariaActiveDescendantElement = null;
+      this.markCurrent(null);
+      this.options.forEach(option => option.removeAttribute('data-pcs-filtered'));
+    },
+  });
 
-  private _rawValue: string | string[] | null = null;
-  private _defaultValue: string | null = null;
-  private _labels: PcsLabels = {};
-  private observer: MutationObserver | null = null;
-  private hostController: AbortController | null = null;
-  private openController: AbortController | null = null;
-  private syncQueued = false;
-  private activeOption: HTMLOptionElement | null = null;
-  private lastAnnouncement = '';
-  private isOpenState = false;
-  private hydrationSynced = false;
+  @query('input') override input!: HTMLInputElement;
+  @query('.listbox') private listbox!: HTMLElement;
+
+  private optionObserver?: MutationObserver;
+  /** Values set by the user or a script. They count only while `valueHasChanged` is true. */
+  private ownValues: string[] = [];
+  /** All `<option>` children, as `syncOptions()` last read them. */
+  private options: readonly HTMLOptionElement[] = [];
+  /** The options that count, by value. Of several options with the same value only the first one does. */
+  private optionOf: ReadonlyMap<string, HTMLOptionElement> = new Map();
+  private rows: Row[] = [];
+  /** False when the rows have to be worked out again. Moving the active row alone does not need it. */
+  private isFiltered = false;
+  private current: HTMLOptionElement | null = null;
+  private announced = '';
 
   @state() private selectedValues: string[] = [];
-  @state() private query = '';
-  @state() private hasCreateRow = false;
-  @state() private hasNoResults = false;
-  @state() private createActive = false;
+  /** The text typed since the listbox opened, or null while the input still shows the selected option. */
+  @state() private typed: string | null = null;
+  @state() private active: Row | null = null;
+  @state() private isEmpty = false;
 
   /** The combobox's label. If you need to display HTML, use the `label` slot instead. */
   @property() label = '';
 
   /** The combobox's hint. If you need to display HTML, use the `hint` slot instead. */
-  @property({ attribute: 'hint' }) hint = '';
-
-  /**
-   * Only required for SSR. Set to `true` if you're slotting in a `label` element so the server-rendered markup
-   * includes the label before the component hydrates on the client.
-   */
-  @property({ attribute: 'with-label', type: Boolean }) withLabel = false;
-
-  /**
-   * Only required for SSR. Set to `true` if you're slotting in a `hint` element so the server-rendered markup includes
-   * the hint before the component hydrates on the client.
-   */
-  @property({ attribute: 'with-hint', type: Boolean }) withHint = false;
+  @property() hint = '';
 
   /** Placeholder text shown when the input is empty. */
   @property() placeholder = '';
@@ -175,1246 +153,494 @@ export default class WaPcsCombobox extends WebAwesomeFormAssociatedElement {
   /** The combobox's visual appearance. */
   @property({ reflect: true }) appearance: 'filled' | 'outlined' | 'filled-outlined' = 'outlined';
 
+  /** Draws a pill-style combobox with rounded edges. */
+  @property({ type: Boolean, reflect: true }) pill = false;
+
   /** The preferred placement of the listbox. The actual placement may flip to stay in view. */
   @property({ reflect: true }) placement: 'bottom' | 'top' = 'bottom';
 
-  /** Allows more than one option to be selected. Submitted as repeated entries under `name`. */
+  /** Allows more than one option to be selected. The form gets one entry per value under `name`. */
   @property({ type: Boolean, reflect: true }) multiple = false;
 
-  /** Allows the user to commit typed text that matches no option as the value. */
+  /** Accepts typed text that matches no option as the value. */
   @property({ attribute: 'allow-custom-value', type: Boolean, reflect: true }) allowCustomValue = false;
 
-  /** Allows the user to create a new `<option>` from typed text by confirming it. */
+  /** Offers a row that adds the typed text as a new `<option>` and selects it. */
   @property({ attribute: 'allow-create', type: Boolean, reflect: true }) allowCreate = false;
 
-  /** Adds a clear button when the combobox has a value or query text. */
+  /** Adds a clear button when the combobox has a value or typed text. */
   @property({ attribute: 'with-clear', type: Boolean }) withClear = false;
-
-  /** Draws a pill-style combobox with rounded edges. */
-  @property({ type: Boolean, reflect: true }) pill = false;
 
   /** Makes the combobox a required field. */
   @property({ type: Boolean, reflect: true }) required = false;
 
-  /**
-   * Indicates whether or not the listbox is open. Toggle this attribute or call `show()` and `hide()`; the attribute
-   * reflects the open state.
-   */
+  /** Opens or closes the listbox. */
   @property({ type: Boolean, reflect: true }) open = false;
 
-  /**
-   * The maximum number of selected tags shown in multiple mode. Use `0` or a negative value for no limit. A missing or
-   * invalid value falls back to `3`. All options stay searchable regardless of the visible tag count.
-   */
+  /** The number of tags shown before the rest is counted, in multiple mode. Use `0` to show all tags. */
   @property({ attribute: 'max-options-visible', type: Number }) maxOptionsVisible = 3;
 
   /**
-   * Optional custom filter, called with each option and the lower-cased, trimmed query. Return `true` to show the
-   * option.
+   * Decides which options match the typed text, instead of the search in their labels. Called with an option and the
+   * trimmed, lower-case text; return `true` to show the option.
    */
   @property({ attribute: false }) filter: ((option: HTMLOptionElement, query: string) => boolean) | null = null;
 
-  /** @internal */
-  get validationTarget(): HTMLElement | undefined {
-    return this.inputEl || undefined;
-  }
+  /**
+   * Only required for SSR. Set to `true` if you're slotting in a `label` element so the server-rendered markup includes
+   * the label before the component hydrates on the client.
+   */
+  @property({ attribute: 'with-label', type: Boolean }) withLabel = false;
 
   /**
-   * Label overrides for this element. Accepts a plain object with catalog keys, or a JSON object attribute. Invalid
-   * JSON, unknown keys and invalid values are ignored and fall back to registered translations.
+   * Only required for SSR. Set to `true` if you're slotting in a `hint` element so the server-rendered markup includes
+   * the hint before the component hydrates on the client.
    */
-  // The base form control exposes `labels` as its `<label>` elements. PerunCS elements use the same name for
-  // localization overrides, so the public type is widened to stay compatible with the base class.
-  get labels(): any {
-    return this._labels;
-  }
-
-  @property({ attribute: 'labels', converter: pcsLabelsConverter })
-  set labels(value: PcsLabels) {
-    const next = sanitizePcsLabels(value);
-
-    if (!samePcsLabels(this._labels, next)) {
-      this._labels = next;
-      this.requestUpdate('labels');
-    }
-  }
+  @property({ attribute: 'with-hint', type: Boolean }) withHint = false;
 
   /**
-   * The default value of the form control, taken from the HTML `value` attribute in single mode. In multiple mode the
-   * `value` attribute is ignored and `<option selected>` supplies declarative defaults.
+   * The value before any change, which a form reset restores. In multiple mode, and without a `value` attribute, the
+   * options with a `selected` attribute are the default.
    */
-  get defaultValue(): string | null {
-    return this.multiple ? null : this._defaultValue;
-  }
-
-  @property({ attribute: 'value' })
-  set defaultValue(value: string | null) {
-    const next = value == null || value === '' ? null : String(value);
-
-    if (next === this._defaultValue) {
-      return;
-    }
-
-    this._defaultValue = next;
-    this.syncSelection();
-  }
+  @property({ attribute: 'value' }) defaultValue: string | null = null;
 
   /**
-   * The combobox's value. In single mode this is a string or `null`; in multiple mode it is an array of strings.
-   * Assigning this property sets the live value (including an empty array before upgrade) and emits no events.
+   * The value: a string or `null`, or an array of strings in multiple mode. It may hold values that no option has yet.
+   * An empty string selects the option with an empty value, such as "Choose a country". Without one it means `null`.
+   * Setting it emits no events.
    */
-  get value(): string | string[] | null {
-    if (this.multiple) {
-      return [...this.selectedValues];
-    }
-
-    return this.selectedValues[0] ?? null;
-  }
-
   @property({ attribute: false })
-  set value(value: string | string[] | FormData | null | undefined) {
-    const oldValue = this.value;
-    let next: string | string[] | null = null;
-
-    if (value == null) {
-      next = this.multiple ? [] : null;
-    } else if (typeof FormData !== 'undefined' && value instanceof FormData) {
-      const all = this.name ? value.getAll(this.name).map(String) : [];
-      next = this.multiple ? all : (all[0] ?? null);
-    } else if (Array.isArray(value)) {
-      next = value.map(String);
-    } else {
-      next = String(value);
-    }
-
-    const normalized = this.multiple
-      ? Array.isArray(next)
-        ? uniqueValues(next)
-        : next == null || next === ''
-          ? []
-          : [String(next)]
-      : Array.isArray(next)
-        ? (next[0] ?? null)
-        : next;
-
-    this._rawValue = normalized;
-    this.valueHasChanged = true;
-    this.requestUpdate('value', oldValue);
-    this.syncSelection();
+  get value(): string | string[] | null {
+    return this.multiple ? [...this.selectedValues] : (this.selectedValues[0] ?? null);
   }
 
-  /** The text currently typed in the input to filter options. */
+  set value(value: string | string[] | null | undefined) {
+    this.setValues([value ?? []].flat().map(String));
+  }
+
+  /** The text in the input. */
   get inputValue(): string {
-    if (this.inputEl) {
-      return this.inputEl.value;
+    return this.input?.value ?? '';
+  }
+
+  /** @internal Read by the required check. As in a native select, an empty value is a placeholder and no choice. */
+  get hasValue(): boolean {
+    return this.multiple ? this.selectedValues.length > 0 : Boolean(this.selectedValues[0]);
+  }
+
+  override connectedCallback() {
+    super.connectedCallback();
+
+    if (!isServer) {
+      this.optionObserver = new MutationObserver(() => this.syncOptions());
+      this.optionObserver.observe(this, {
+        childList: true,
+        subtree: true,
+        characterData: true,
+        attributes: true,
+        attributeFilter: ['value', 'label', 'disabled', 'selected', 'hidden'],
+      });
+      this.syncOptions();
+    }
+  }
+
+  override disconnectedCallback() {
+    super.disconnectedCallback();
+    this.optionObserver?.disconnect();
+  }
+
+  protected override willUpdate(changedProperties: PropertyValues<this>) {
+    if (changedProperties.has('multiple') || changedProperties.has('defaultValue') || changedProperties.has('name')) {
+      this.syncOptions();
     }
 
-    return this.query;
+    if (this.popup.isOpen) {
+      const request = ['typed', 'filter', 'allowCreate'] as const;
+
+      if (!this.isFiltered || request.some(name => (changedProperties as PropertyValues).has(name))) {
+        this.filterRows();
+      }
+    } else if (!this.open) {
+      this.typed = null;
+    }
+
+    super.willUpdate(changedProperties);
+    this.customStates.set('blank', !this.hasValue);
+  }
+
+  override firstUpdated(changedProperties: PropertyValues<this>) {
+    super.firstUpdated(changedProperties);
+
+    if (this.didSSR) {
+      this.syncOptions();
+    }
+  }
+
+  protected override updated(changedProperties: PropertyValues) {
+    super.updated(changedProperties);
+
+    if (this.popup.isOpen && changedProperties.has('active')) {
+      this.showActive();
+    }
+  }
+
+  override formResetCallback() {
+    super.formResetCallback();
+    this.typed = null;
+    this.syncOptions();
   }
 
   /** @internal */
-  private get options(): HTMLOptionElement[] {
-    const children = (this as unknown as { children?: ArrayLike<Element> }).children;
-
-    if (!children) {
-      return [];
-    }
-
-    return Array.from(children).filter((child): child is HTMLOptionElement => child.localName === 'option');
+  override formStateRestoreCallback(restored: string | File | FormData | null, reason: 'autocomplete' | 'restore') {
+    const values = restored instanceof FormData ? restored.getAll(this.name ?? '') : restored;
+    super.formStateRestoreCallback(values as string | null, reason);
   }
 
-  private optionValue(option: HTMLOptionElement): string {
-    const attr = option.getAttribute('value');
-
-    if (attr != null) {
-      return attr;
-    }
-
-    return (option.textContent ?? '').trim();
+  /** Opens the listbox. */
+  async show() {
+    this.open = true;
+    await this.updateComplete;
   }
 
-  private optionLabel(option: HTMLOptionElement): string {
-    return (option.getAttribute('label') ?? (option.textContent ?? '').trim()) || this.optionValue(option);
+  /** Closes the listbox. */
+  async hide() {
+    this.open = false;
+    await this.updateComplete;
   }
 
-  private isAuthorSelected(option: HTMLOptionElement): boolean {
-    return option.hasAttribute('selected') || Boolean((option as { defaultSelected?: boolean }).defaultSelected);
+  /** Sets focus on the text input. */
+  override focus(options?: FocusOptions) {
+    this.input?.focus(options);
   }
 
-  private isOptionDisabled(option: HTMLOptionElement): boolean {
-    return option.hasAttribute('disabled') || (option as { disabled?: boolean }).disabled === true;
+  /** Removes focus from the text input. */
+  override blur() {
+    this.input?.blur();
   }
 
-  private isOptionFiltered(option: HTMLOptionElement): boolean {
-    return option.hasAttribute('data-pcs-filtered');
+  private labelOf(value: string) {
+    return this.optionOf.get(value)?.label || value;
   }
 
-  private labelForValue(value: string): string {
-    const option = this.options.find(item => this.optionValue(item) === value);
-
-    return option ? this.optionLabel(option) : value;
+  private get query() {
+    return (this.typed ?? '').trim();
   }
 
-  private effectiveMaxOptionsVisible(): number {
-    const value = this.maxOptionsVisible as unknown;
-    const number = typeof value === 'number' ? value : value == null || value === '' ? 3 : Number(value);
-
-    return Number.isFinite(number) ? Math.trunc(number) : 3;
+  private setValues(values: readonly string[]) {
+    this.ownValues = [...new Set(values)];
+    this.valueHasChanged = true;
+    this.syncOptions();
   }
 
-  private computeSelectedValues(): string[] {
-    const options = this.options;
-
-    if (this.valueHasChanged) {
-      if (this.multiple) {
-        const raw = Array.isArray(this._rawValue) ? this._rawValue : this._rawValue == null ? [] : [this._rawValue];
-
-        return uniqueValues(raw.map(String));
-      }
-
-      const raw = Array.isArray(this._rawValue) ? (this._rawValue[0] ?? null) : this._rawValue;
-
-      return raw == null || raw === '' ? [] : [String(raw)];
-    }
-
-    if (this.multiple) {
-      return uniqueValues(
-        options.filter(option => this.isAuthorSelected(option)).map(option => this.optionValue(option)),
-      );
-    }
-
-    if (this._defaultValue != null && this._defaultValue !== '') {
-      return [this._defaultValue];
-    }
-
-    const selected = options.find(option => this.isAuthorSelected(option));
-
-    return selected ? [this.optionValue(selected)] : [];
-  }
-
-  private syncSelection(): void {
-    // Server renders cannot see light-DOM options, so the first client render must match that empty state
-    // and apply option-derived state only after hydration.
+  /** Works out the selection from the options and the value, and passes it to the options and the form. */
+  private syncOptions() {
+    // The server does not see the options, so the first client render has to match markup without a selection.
     if (isServer || (this.didSSR && !this.hasUpdated)) {
       return;
     }
 
-    const options = this.options;
-    const values = this.computeSelectedValues();
+    const options = [...this.children].filter(child => child instanceof HTMLOptionElement);
+    const optionOf = new Map<string, HTMLOptionElement>();
 
     for (const option of options) {
-      if (!option.id) {
-        option.id = `pcs-combobox-opt-${++nextOptionId}`;
+      if (!optionOf.has(option.value)) {
+        optionOf.set(option.value, option);
       }
-
-      if (option.getAttribute('role') !== 'option') {
-        option.setAttribute('role', 'option');
-      }
-
-      const selected = values.includes(this.optionValue(option));
-
-      try {
-        (option as HTMLOptionElement).selected = selected;
-      } catch {
-        // Ignore a non-standard option-like node.
-      }
-
-      option.setAttribute('aria-selected', selected ? 'true' : 'false');
     }
 
-    if (!sameValues(this.selectedValues, values)) {
+    this.options = options;
+    this.optionOf = optionOf;
+    this.isFiltered = false;
+    let values = this.ownValues;
+
+    if (!this.valueHasChanged) {
+      values =
+        this.defaultValue !== null && !this.multiple
+          ? [this.defaultValue]
+          : [...optionOf.values()].filter(option => option.defaultSelected).map(option => option.value);
+    }
+
+    values = [...new Set(values)].filter(value => value !== '' || optionOf.has(''));
+
+    if (!this.multiple) {
+      values = values.slice(0, 1);
+    }
+
+    const selected = new Set(values);
+
+    for (const option of options) {
+      const isSelected = selected.has(option.value) && optionOf.get(option.value) === option;
+      option.role = 'option';
+      option.selected = isSelected;
+      option.ariaSelected = String(isSelected);
+    }
+
+    if (!isSame(values, this.selectedValues)) {
       this.selectedValues = values;
     }
 
-    this.customStates.set('blank', values.length === 0);
-
-    try {
-      this.updateFormValue(this.value);
-    } catch {
-      // Element internals may not be available in every test shim.
-    }
-
+    this.updateFormValue(this.value);
     this.updateValidity();
-
-    if (this.isOpenState) {
-      this.refreshFilter();
-    } else {
-      this.syncClosedInput();
-    }
+    // Labels or the list itself may have changed without a new selection.
+    this.requestUpdate();
   }
 
-  private syncOptions(): void {
-    if (isServer || !this.isConnected || (this.didSSR && !this.hasUpdated)) {
-      return;
+  /** Applies a user's choice. The form value is current before the events, so listeners can read the form. */
+  private commit(values: readonly string[], isClear = false) {
+    const before = this.selectedValues;
+    this.typed = null;
+    this.setValues(values);
+
+    if (isClear) {
+      this.dispatchEvent(new WaClearEvent());
     }
 
-    this.syncSelection();
-  }
-
-  private scheduleOptionSync(): void {
-    if (isServer || this.syncQueued) {
-      return;
-    }
-
-    this.syncQueued = true;
-    queueMicrotask(() => {
-      this.syncQueued = false;
-
-      if (!isServer && this.isConnected) {
-        this.syncOptions();
-      }
-    });
-  }
-
-  private closedLabel(): string {
-    if (this.multiple || this.selectedValues.length === 0) {
-      return '';
-    }
-
-    return this.labelForValue(this.selectedValues[0]);
-  }
-
-  private inputDisplayValue(): string {
-    if (this.open) {
-      return this.query;
-    }
-
-    return this.multiple ? '' : this.closedLabel();
-  }
-
-  private syncClosedInput(): void {
-    if (this.inputEl && !this.open) {
-      const next = this.multiple ? '' : this.closedLabel();
-
-      if (this.inputEl.value !== next) {
-        this.inputEl.value = next;
-      }
-    }
-  }
-
-  private effectiveQuery(): string {
-    if (!this.multiple && this.query === this.closedLabel()) {
-      return '';
-    }
-
-    return this.query.trim().toLocaleLowerCase();
-  }
-
-  private navigableOptions(): HTMLOptionElement[] {
-    return this.options.filter(
-      option => !option.hasAttribute('hidden') && !this.isOptionFiltered(option) && !this.isOptionDisabled(option),
-    );
-  }
-
-  /** @internal */
-  private refreshFilter(): void {
-    if (isServer || !this.isConnected) {
-      return;
-    }
-
-    if (!this.isOpenState) {
-      for (const option of this.options) {
-        option.removeAttribute('data-pcs-filtered');
-      }
-
-      this.hasCreateRow = false;
-      this.hasNoResults = false;
-      this.clearActiveOption();
-      return;
-    }
-
-    const query = this.effectiveQuery();
-    const options = this.options;
-
-    for (const option of options) {
-      const matches =
-        !query ||
-        (this.filter
-          ? Boolean(this.filter(option, query))
-          : this.optionLabel(option).toLocaleLowerCase().includes(query));
-
-      if (matches) {
-        option.removeAttribute('data-pcs-filtered');
-      } else {
-        option.setAttribute('data-pcs-filtered', '');
-      }
-    }
-
-    const visible = options.filter(option => !option.hasAttribute('hidden') && !this.isOptionFiltered(option));
-    const exactMatch =
-      query !== '' && visible.some(option => this.optionLabel(option).trim().toLocaleLowerCase() === query);
-    const create = Boolean(this.allowCreate && query !== '' && !exactMatch);
-    const noResults = query !== '' && visible.length === 0 && !create;
-
-    this.hasCreateRow = create;
-    this.hasNoResults = noResults;
-
-    const navigable = visible.filter(option => !this.isOptionDisabled(option));
-
-    if (navigable.length > 0) {
-      if (!this.activeOption || !navigable.includes(this.activeOption)) {
-        const selected = navigable.find(option => this.selectedValues.includes(this.optionValue(option)));
-
-        this.setActiveOption(selected ?? navigable[0]);
-      }
-    } else if (create) {
-      this.setActiveCreate();
-    } else {
-      this.clearActiveOption();
-    }
-
-    if (create && !this.createActive && navigable.length === 0) {
-      this.setActiveCreate();
-    }
-
-    const count = visible.length + (create ? 1 : 0);
-    const message =
-      count === 0
-        ? this.localize.term('noResultsAnnouncement')
-        : count === 1
-          ? this.localize.term('oneResult')
-          : this.localize.term('results', count);
-
-    if (message !== this.lastAnnouncement) {
-      this.lastAnnouncement = message;
-
-      if (query !== '' || this.isOpenState) {
-        announce(message);
-      }
-    }
-  }
-
-  private scrollOptionIntoView(option: HTMLOptionElement): void {
-    const listbox = this.listboxEl;
-
-    if (!option || !listbox || !this.open) {
-      return;
-    }
-
-    const optionRect = option.getBoundingClientRect();
-    const listboxRect = listbox.getBoundingClientRect();
-
-    if (listboxRect.height === 0) {
-      return;
-    }
-
-    if (optionRect.top < listboxRect.top) {
-      listbox.scrollTop -= listboxRect.top - optionRect.top;
-    } else if (optionRect.bottom > listboxRect.bottom) {
-      listbox.scrollTop += optionRect.bottom - listboxRect.bottom;
-    }
-  }
-
-  private updateActiveDescendant(target: HTMLElement | null, fallbackId?: string): void {
-    const input = this.inputEl;
-
-    if (!input) {
-      return;
-    }
-
-    if ('ariaActiveDescendantElement' in input) {
-      try {
-        (input as unknown as { ariaActiveDescendantElement: Element | null }).ariaActiveDescendantElement = target;
-      } catch {
-        // Fall back to the attribute below.
-      }
-    }
-
-    if (target && fallbackId) {
-      input.setAttribute('aria-activedescendant', fallbackId);
-    } else if (!target) {
-      input.removeAttribute('aria-activedescendant');
-    }
-  }
-
-  private setActiveOption(option: HTMLOptionElement | null): void {
-    if (this.activeOption && this.activeOption !== option) {
-      this.activeOption.removeAttribute('data-pcs-current');
-    }
-
-    this.activeOption = option;
-
-    if (this.createActive) {
-      this.createActive = false;
-    }
-
-    if (option) {
-      option.setAttribute('data-pcs-current', '');
-      this.updateActiveDescendant(option, option.id || undefined);
-      this.scrollOptionIntoView(option);
-    } else {
-      this.updateActiveDescendant(null);
-    }
-  }
-
-  private setActiveCreate(): void {
-    if (this.activeOption) {
-      this.activeOption.removeAttribute('data-pcs-current');
-    }
-
-    this.activeOption = null;
-
-    if (!this.createActive) {
-      this.createActive = true;
-    }
-
-    this.updateActiveDescendant(null);
-    this.inputEl?.setAttribute('aria-activedescendant', 'create-option');
-  }
-
-  private clearActiveOption(): void {
-    if (this.activeOption) {
-      this.activeOption.removeAttribute('data-pcs-current');
-    }
-
-    this.activeOption = null;
-
-    if (this.createActive) {
-      this.createActive = false;
-    }
-
-    this.updateActiveDescendant(null);
-  }
-
-  private navigate(direction: number): void {
-    const navigable = this.navigableOptions();
-
-    if (navigable.length === 0) {
-      if (this.hasCreateRow) {
-        this.setActiveCreate();
-      }
-
-      return;
-    }
-
-    if (this.createActive) {
-      this.setActiveOption(direction > 0 ? navigable[0] : navigable[navigable.length - 1]);
-      return;
-    }
-
-    const index = this.activeOption ? navigable.indexOf(this.activeOption) : -1;
-    let next = index + direction;
-
-    if (next < 0) {
-      next = navigable.length - 1;
-    }
-
-    if (next >= navigable.length) {
-      next = 0;
-    }
-
-    this.setActiveOption(navigable[next]);
-  }
-
-  private navigateTo(index: number): void {
-    const navigable = this.navigableOptions();
-
-    if (navigable.length === 0) {
-      return;
-    }
-
-    const next = Math.max(0, Math.min(index, navigable.length - 1));
-    this.setActiveOption(navigable[next]);
-  }
-
-  private commitValues(
-    values: string[],
-    options: { emit?: boolean; close?: boolean; clearQuery?: boolean } = {},
-  ): void {
-    const oldValue = this.value;
-    const normalized = this.multiple ? uniqueValues(values) : values.slice(0, 1);
-
-    this._rawValue = this.multiple ? normalized : (normalized[0] ?? null);
-    this.valueHasChanged = true;
-
-    if (options.clearQuery !== false && this.multiple) {
-      this.query = '';
-
-      if (this.inputEl) {
-        this.inputEl.value = '';
-      }
-    }
-
-    this.requestUpdate('value', oldValue);
-    this.syncSelection();
-
-    if (options.emit !== false) {
+    if (!isSame(before, this.selectedValues)) {
       this.dispatchEvent(new InputEvent('input', { bubbles: true, composed: true }));
       this.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
     }
-
-    if (options.close) {
-      this.open = false;
-    }
   }
 
-  private selectOption(option: HTMLOptionElement): void {
-    if (this.isOptionDisabled(option)) {
-      return;
-    }
+  /** Adds a value in multiple mode. In single mode, replaces the value and closes the listbox. */
+  private select(value: string) {
+    this.commit(this.multiple ? [...this.selectedValues, value] : [value]);
+    this.open = this.multiple;
+  }
 
-    const value = this.optionValue(option);
+  private deselect(value: string) {
+    this.commit(this.selectedValues.filter(selected => selected !== value));
+  }
 
-    if (this.multiple) {
-      const selected = this.selectedValues.includes(value);
-      const next = selected ? this.selectedValues.filter(item => item !== value) : [...this.selectedValues, value];
-
-      this.commitValues(next, { emit: true, clearQuery: true });
-      this.inputEl?.focus({ preventScroll: true });
+  private choose(row: Row) {
+    if (row === 'create') {
+      this.createOption();
+    } else if (this.multiple && this.selectedValues.includes(row.value)) {
+      this.deselect(row.value);
     } else {
-      this.commitValues([value], { emit: true, close: true });
+      this.select(row.value);
     }
   }
 
-  private createOptionFromQuery(): void {
-    const inputValue = this.query.trim();
+  private createOption() {
+    const inputValue = this.query;
 
-    if (!inputValue) {
-      return;
-    }
-
-    const event = new WaCreateEvent({ inputValue });
-    this.dispatchEvent(event);
-
-    if (event.defaultPrevented) {
-      return;
-    }
-
-    const option = document.createElement('option');
-    option.value = inputValue;
-    option.textContent = inputValue;
-    this.appendChild(option);
-
-    if (!option.id) {
-      option.id = `pcs-combobox-opt-${++nextOptionId}`;
-    }
-
-    option.setAttribute('role', 'option');
-    this.syncOptions();
-
-    if (this.multiple) {
-      if (!this.selectedValues.includes(inputValue)) {
-        this.commitValues([...this.selectedValues, inputValue], { emit: true, clearQuery: true });
-      }
-
-      this.query = '';
-
-      if (this.inputEl) {
-        this.inputEl.value = '';
-      }
-
-      this.refreshFilter();
-      this.inputEl?.focus({ preventScroll: true });
-    } else {
-      this.commitValues([inputValue], { emit: true, close: true });
+    if (this.dispatchEvent(new WaCreateEvent({ inputValue }))) {
+      const option = document.createElement('option');
+      option.value = inputValue;
+      option.textContent = inputValue;
+      this.append(option);
+      this.select(inputValue);
     }
   }
 
-  private commitCustomValue(): void {
-    if (!this.allowCustomValue) {
-      return;
+  private filterRows() {
+    const { visible, navigable, ...result } = filterOptions([...this.optionOf.values()], {
+      query: this.query.toLocaleLowerCase(),
+      label: option => option.label,
+      matches: this.filter,
+      hidden: option => option.hidden,
+      disabled: option => option.disabled,
+      allowCreate: this.allowCreate,
+    });
+
+    // A new option needs a value of its own.
+    const canCreate = result.canCreate && !this.optionOf.has(this.query);
+    const shown = new Set(visible);
+    this.options.forEach(option => option.toggleAttribute('data-pcs-filtered', !shown.has(option)));
+    this.isFiltered = true;
+    this.rows = canCreate ? [...navigable, 'create'] : navigable;
+    this.isEmpty = this.query !== '' && visible.length === 0 && !canCreate;
+
+    if (!this.active || !this.rows.includes(this.active)) {
+      const selected = new Set(this.selectedValues);
+      this.active = navigable.find(option => selected.has(option.value)) ?? this.rows[0] ?? null;
     }
 
-    const value = this.query.trim();
+    this.announceResults(visible.length + (canCreate ? 1 : 0));
+  }
 
-    if (!value) {
-      return;
-    }
+  private announceResults(count: number) {
+    const term = count === 0 ? 'noResultsAnnouncement' : count === 1 ? 'oneResult' : 'results';
+    const message = this.localize.term(term, count);
 
-    if (this.multiple) {
-      if (!this.selectedValues.includes(value)) {
-        this.commitValues([...this.selectedValues, value], { emit: true, clearQuery: true });
-      }
-
-      this.query = '';
-
-      if (this.inputEl) {
-        this.inputEl.value = '';
-      }
-
-      this.refreshFilter();
-    } else {
-      this.commitValues([value], { emit: true, close: true });
+    if (message !== this.announced) {
+      this.announced = message;
+      announce(message);
     }
   }
 
-  private handleLabelClick = (): void => {
-    this.inputEl?.focus({ preventScroll: true });
+  private markCurrent(option: HTMLOptionElement | null) {
+    this.current?.removeAttribute('data-pcs-current');
+    this.current = option;
+    option?.setAttribute('data-pcs-current', '');
+  }
+
+  private showActive() {
+    const { active } = this;
+    this.markCurrent(active === 'create' ? null : active);
+
+    // An ID cannot point from the shadow tree to an option in the page, so this needs an element reference. The create
+    // row is in the shadow tree, and the template sets its ID.
+    if (active !== 'create') {
+      this.input.ariaActiveDescendantElement = active;
+    }
+
+    const row = active === 'create' ? this.listbox.querySelector<HTMLElement>('.create-option') : active;
+
+    if (row) {
+      scrollIntoView(row, this.listbox, 'vertical', 'auto');
+    }
+  }
+
+  private move(direction: 1 | -1) {
+    const { rows } = this;
+    const index = this.active ? rows.indexOf(this.active) : -1;
+    this.active = rows[(index + direction + rows.length) % rows.length] ?? null;
+  }
+
+  private rowOf(event: Event): Row | null {
+    const row = (event.target as Element).closest('option, .create-option');
+
+    return row instanceof HTMLOptionElement ? row : row && 'create';
+  }
+
+  private handleRowClick = (event: MouseEvent) => {
+    const row = this.rowOf(event);
+
+    if (row && this.rows.includes(row)) {
+      this.choose(row);
+      this.focus({ preventScroll: true });
+    }
   };
 
-  private preventFocusLoss = (event: Event): void => {
-    event.preventDefault();
-    event.stopPropagation();
+  private handleRowHover = (event: MouseEvent) => {
+    const row = this.rowOf(event);
+
+    if (row && this.rows.includes(row)) {
+      this.active = row;
+    }
   };
 
-  private handleControlMouseDown = (event: MouseEvent): void => {
-    if (this.disabled) {
-      return;
-    }
-
+  /** Opens or closes the listbox from anywhere in the box, and leaves the caret alone while the listbox is open. */
+  private handleBoxMouseDown = (event: MouseEvent) => {
     const path = event.composedPath();
+    const isButton = path.some(node => /^(wa-)?button$/.test((node as Element).localName));
 
-    if (path.some(node => node instanceof Element && (node.matches('.clear-button') || node.matches('.tag-remove')))) {
+    if (this.disabled || isButton || (this.open && path.includes(this.input))) {
       return;
     }
 
     event.preventDefault();
     const wasOpen = this.open;
-    this.inputEl?.focus({ preventScroll: true });
+    this.focus({ preventScroll: true });
     this.open = !wasOpen;
   };
 
-  private handleHostClick = (event: Event): void => {
-    const option = event.composedPath().find(node => node instanceof HTMLOptionElement) as
-      | HTMLOptionElement
-      | undefined;
-
-    if (!option || !this.options.includes(option)) {
-      return;
-    }
-
-    event.preventDefault();
-    event.stopPropagation();
-
-    if (this.isOptionDisabled(option)) {
-      return;
-    }
-
-    this.inputEl?.focus({ preventScroll: true });
-    this.selectOption(option);
-  };
-
-  private handleHostMouseOver = (event: Event): void => {
-    if (!this.isOpenState) {
-      return;
-    }
-
-    const option = event.composedPath().find(node => node instanceof HTMLOptionElement) as
-      | HTMLOptionElement
-      | undefined;
-
-    if (!option || !this.options.includes(option) || this.isOptionDisabled(option) || this.isOptionFiltered(option)) {
-      return;
-    }
-
-    if (this.activeOption !== option) {
-      this.setActiveOption(option);
-    }
-  };
-
-  private handleHostMouseDown = (event: Event): void => {
-    const option = event.composedPath().find(node => node instanceof HTMLOptionElement) as
-      | HTMLOptionElement
-      | undefined;
-
-    if (option && this.options.includes(option)) {
-      event.preventDefault();
-    }
-  };
-
-  private handleFocus = (): void => {
-    if (isServer || this.disabled) {
-      return;
-    }
-
-    if (!this.open) {
-      this.open = true;
-    }
-  };
-
-  private handleInput = (event: Event): void => {
-    event.stopPropagation();
-    this.query = this.inputEl.value;
-
-    if (!this.open && !this.disabled) {
-      this.open = true;
-    }
-
-    if (this.isOpenState) {
-      this.refreshFilter();
-    }
-  };
-
-  private handleNativeChange = (event: Event): void => {
-    event.stopPropagation();
-  };
-
-  private handleKeyDown = (event: KeyboardEvent): void => {
-    if (this.disabled) {
-      return;
-    }
-
-    switch (event.key) {
-      case 'ArrowDown':
-        event.preventDefault();
-
-        if (!this.open) {
-          this.open = true;
-          return;
-        }
-
-        this.navigate(1);
-        break;
-
-      case 'ArrowUp':
-        event.preventDefault();
-
-        if (!this.open) {
-          this.open = true;
-          return;
-        }
-
-        this.navigate(-1);
-        break;
-
-      case 'Home':
-        if (this.open) {
-          event.preventDefault();
-          this.navigateTo(0);
-        }
-        break;
-
-      case 'End':
-        if (this.open) {
-          event.preventDefault();
-          this.navigateTo(this.navigableOptions().length - 1);
-        }
-        break;
-
-      case 'Enter':
-        event.preventDefault();
-        event.stopPropagation();
-
-        if (!this.open) {
-          this.open = true;
-          return;
-        }
-
-        if (this.createActive && this.hasCreateRow) {
-          this.createOptionFromQuery();
-        } else if (this.activeOption) {
-          this.selectOption(this.activeOption);
-        } else if (this.hasCreateRow && this.query.trim()) {
-          this.createOptionFromQuery();
-        } else if (this.allowCustomValue && this.query.trim()) {
-          this.commitCustomValue();
-        }
-        break;
-
-      case ' ':
-        if (this.multiple && this.open && this.activeOption) {
-          event.preventDefault();
-          event.stopPropagation();
-          this.selectOption(this.activeOption);
-        }
-        break;
-
-      case 'Escape':
-        if (this.open) {
-          event.preventDefault();
-          event.stopPropagation();
-          this.open = false;
-          this.inputEl?.focus({ preventScroll: true });
-        }
-        break;
-
-      case 'Tab':
-        if (this.open) {
-          this.open = false;
-        }
-        break;
-
-      case 'Backspace':
-        if (this.multiple && this.inputEl.value === '' && this.selectedValues.length > 0) {
-          const next = this.selectedValues.slice(0, -1);
-          this.commitValues(next, { emit: true });
-        }
-        break;
-
-      default:
-        break;
-    }
-  };
-
-  private handleClearClick = (event: MouseEvent): void => {
-    event.preventDefault();
-    event.stopPropagation();
-
-    if (this.disabled) {
-      return;
-    }
-
-    const oldValue = this.value;
-    const hadSelection = this.selectedValues.length > 0 || this.query.length > 0;
-    this._rawValue = this.multiple ? [] : null;
-    this.valueHasChanged = true;
-    this.query = '';
-
-    if (this.inputEl) {
-      this.inputEl.value = '';
-    }
-
-    this.requestUpdate('value', oldValue);
-    this.syncSelection();
-
-    if (hadSelection) {
-      this.dispatchEvent(new WaClearEvent());
-      this.dispatchEvent(new InputEvent('input', { bubbles: true, composed: true }));
-      this.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
-    }
-
-    if (this.isOpenState) {
-      this.refreshFilter();
-    }
-
-    this.inputEl?.focus({ preventScroll: true });
-  };
-
-  private handleTagRemove = (event: MouseEvent, value: string): void => {
-    event.preventDefault();
-    event.stopPropagation();
-
-    if (this.disabled) {
-      return;
-    }
-
-    const next = this.selectedValues.filter(item => item !== value);
-    this.commitValues(next, { emit: true });
-    this.inputEl?.focus({ preventScroll: true });
-  };
-
-  private handleCreateClick = (event: MouseEvent): void => {
-    event.preventDefault();
-    event.stopPropagation();
-    this.createOptionFromQuery();
-    this.inputEl?.focus({ preventScroll: true });
-  };
-
-  private handleCreateHover = (): void => {
-    if (this.isOpenState && this.hasCreateRow) {
-      this.setActiveCreate();
-    }
-  };
-
-  private handleSlotChange = (): void => {
-    this.scheduleOptionSync();
-  };
-
-  private handleDocumentPointerDown = (event: Event): void => {
-    if (!event.composedPath().includes(this)) {
-      this.open = false;
-    }
-  };
-
-  private handleDocumentFocusIn = (event: Event): void => {
-    if (!event.composedPath().includes(this)) {
-      this.open = false;
-    }
-  };
-
-  private handleDocumentKeyDown = (event: KeyboardEvent): void => {
-    if (event.key === 'Escape' && this.open) {
-      event.preventDefault();
-      event.stopPropagation();
-      this.open = false;
-      this.inputEl?.focus({ preventScroll: true });
-    }
-  };
-
-  private attachOpenListeners(): void {
-    if (isServer || typeof document === 'undefined') {
-      return;
-    }
-
-    this.openController?.abort();
-    const controller = new AbortController();
-    this.openController = controller;
-    const { signal } = controller;
-    document.addEventListener('pointerdown', this.handleDocumentPointerDown, { capture: true, signal });
-    document.addEventListener('focusin', this.handleDocumentFocusIn, { signal });
-    document.addEventListener('keydown', this.handleDocumentKeyDown, { signal });
-  }
-
-  private detachOpenListeners(): void {
-    this.openController?.abort();
-    this.openController = null;
-  }
-
-  private prepareOpen(): void {
-    if (!this.multiple) {
-      this.query = this.closedLabel();
-
-      if (this.inputEl) {
-        this.inputEl.value = this.query;
-
-        try {
-          this.inputEl.select();
-        } catch {
-          // Selection is a progressive enhancement.
-        }
-      }
-    } else {
-      this.query = '';
-
-      if (this.inputEl) {
-        this.inputEl.value = '';
-      }
-    }
-
-    this.lastAnnouncement = '';
-    this.refreshFilter();
-  }
-
-  private handleClosed(): void {
-    this.detachOpenListeners();
-    this.query = '';
-
-    if (this.inputEl) {
-      this.inputEl.value = this.multiple ? '' : this.closedLabel();
-    }
-
-    this.hasCreateRow = false;
-    this.hasNoResults = false;
-    this.clearActiveOption();
-    this.lastAnnouncement = '';
-  }
-
-  private handleOpenChange(): void {
-    const shouldOpen = this.open && !this.disabled;
-
-    if (shouldOpen === this.isOpenState) {
-      if (this.open !== shouldOpen) {
-        this.open = shouldOpen;
-      }
-
-      return;
-    }
-
-    if (shouldOpen) {
-      const event = new WaShowEvent();
-      this.dispatchEvent(event);
-
-      if (event.defaultPrevented) {
-        this.open = false;
-        return;
-      }
-
-      this.isOpenState = true;
-      this.attachOpenListeners();
-      this.prepareOpen();
-    } else {
-      const event = new WaHideEvent(undefined, { cancelable: !this.disabled });
-      this.dispatchEvent(event);
-
-      if (event.defaultPrevented) {
-        this.open = true;
-        return;
-      }
-
-      this.isOpenState = false;
-      this.handleClosed();
-    }
-  }
-
-  private observeOptions(): void {
-    if (isServer || typeof MutationObserver === 'undefined') {
-      return;
-    }
-
-    this.observer?.disconnect();
-    this.observer = new MutationObserver(() => this.scheduleOptionSync());
-    this.observer.observe(this, {
-      childList: true,
-      subtree: true,
-      characterData: true,
-      attributes: true,
-      attributeFilter: ['value', 'disabled', 'selected', 'hidden'],
-    });
-  }
-
-  connectedCallback(): void {
-    super.connectedCallback();
-
-    if (isServer) {
-      return;
-    }
-
-    this.hostController?.abort();
-    this.hostController = new AbortController();
-    const { signal } = this.hostController;
-    this.addEventListener('click', this.handleHostClick, { signal });
-    this.addEventListener('mouseover', this.handleHostMouseOver, { signal });
-    this.addEventListener('mousedown', this.handleHostMouseDown, { signal });
-    this.observeOptions();
-    this.syncOptions();
-  }
-
-  disconnectedCallback(): void {
-    this.observer?.disconnect();
-    this.observer = null;
-    this.hostController?.abort();
-    this.hostController = null;
-    this.detachOpenListeners();
-    this.syncQueued = false;
-    super.disconnectedCallback();
-  }
-
-  protected willUpdate(changedProperties: PropertyValues): void {
-    if (!isServer && (changedProperties.has('name') || changedProperties.has('multiple'))) {
-      this.updateFormValue(this.value);
-    }
-
-    super.willUpdate(changedProperties);
-  }
-
-  updated(changedProperties: PropertyValues): void {
-    super.updated(changedProperties);
-
-    if (isServer) {
-      return;
-    }
-
-    if (this.didSSR && !this.hydrationSynced) {
-      this.hydrationSynced = true;
-      this.syncOptions();
-    }
-
-    if (changedProperties.has('multiple')) {
-      const oldValue = this.value;
-
-      if (this.valueHasChanged) {
-        if (this.multiple && !Array.isArray(this._rawValue)) {
-          this._rawValue = this._rawValue == null || this._rawValue === '' ? [] : [this._rawValue];
-        } else if (!this.multiple && Array.isArray(this._rawValue)) {
-          this._rawValue = this._rawValue[0] ?? null;
-        }
-      }
-
-      this.query = '';
-
-      if (this.inputEl) {
-        this.inputEl.value = '';
-      }
-
-      this.requestUpdate('value', oldValue);
-      this.syncSelection();
-    }
-
-    if (changedProperties.has('disabled') && this.disabled && this.open) {
-      this.isOpenState = false;
-      this.handleClosed();
-      this.open = false;
-    }
-
-    if (changedProperties.has('open')) {
-      this.handleOpenChange();
-    }
-
-    if (
-      changedProperties.has('selectedValues') ||
-      changedProperties.has('value') ||
-      changedProperties.has('defaultValue') ||
-      changedProperties.has('required')
-    ) {
-      this.customStates.set('blank', this.selectedValues.length === 0);
-      this.updateValidity();
-    }
-
-    if (changedProperties.has('labels') || changedProperties.has('lang') || changedProperties.has('dir')) {
-      this.refreshFilter();
-    }
-  }
-
-  formResetCallback(): void {
-    const oldValue = this.value;
-    this._rawValue = null;
-    this.valueHasChanged = false;
-    this.query = '';
-
-    if (!isServer && this.inputEl) {
-      this.inputEl.value = '';
-    }
-
-    this.requestUpdate('value', oldValue);
-    super.formResetCallback();
-
-    if (!isServer) {
-      this.syncSelection();
-      this.updateFormValue(this.value);
-    }
-  }
-
-  /** Shows the listbox. */
-  async show(): Promise<void> {
-    if (this.disabled) {
-      this.open = false;
-      return;
-    }
-
+  private handleFocus = () => {
     this.open = true;
-    await this.updateComplete;
-  }
+  };
 
-  /** Hides the listbox. */
-  async hide(): Promise<void> {
-    this.open = false;
-    await this.updateComplete;
-  }
+  private handleTyping = (event: Event) => {
+    event.stopPropagation();
+    this.typed = this.input.value;
+    this.open = true;
 
-  /** Sets focus on the combobox input. */
-  focus(options?: FocusOptions): void {
-    this.inputEl?.focus(options);
-  }
+    // New text can match options again, which come before the create row.
+    if (this.active === 'create') {
+      this.active = null;
+    }
+  };
 
-  /** Removes focus from the combobox input. */
-  blur(): void {
-    this.inputEl?.blur();
-  }
+  private handleKeyDown = (event: KeyboardEvent) => {
+    if (isComposingKey(event)) {
+      return;
+    }
+
+    const { key } = event;
+
+    if (key === 'Tab') {
+      this.open = false;
+    } else if (key === 'Backspace') {
+      if (this.multiple && this.input.value === '' && this.hasValue) {
+        this.commit(this.selectedValues.slice(0, -1));
+      }
+    } else if (!this.open) {
+      if (key === 'ArrowDown' || key === 'ArrowUp' || key === 'Enter') {
+        event.preventDefault();
+        this.open = true;
+      }
+    } else if (key === 'ArrowDown' || key === 'ArrowUp') {
+      event.preventDefault();
+      this.move(key === 'ArrowDown' ? 1 : -1);
+    } else if (key === 'Home' || key === 'End') {
+      event.preventDefault();
+      this.active = (key === 'Home' ? this.rows[0] : this.rows[this.rows.length - 1]) ?? null;
+    } else if (key === 'Enter') {
+      event.preventDefault();
+
+      if (this.active) {
+        this.choose(this.active);
+      } else if (this.allowCustomValue && this.query && !this.optionOf.get(this.query)?.disabled) {
+        this.select(this.query);
+      }
+    }
+  };
+
+  private handleClearClick = () => {
+    // In single mode this goes back to the option with an empty value, if there is one.
+    this.commit(this.multiple ? [] : [''], true);
+    this.focus({ preventScroll: true });
+  };
 
   private renderTags() {
-    if (!this.multiple) {
-      return nothing;
-    }
-
-    const max = this.effectiveMaxOptionsVisible();
-    const selected = this.selectedValues;
-    const visible = max > 0 ? selected.slice(0, max) : selected;
-    const overflow = max > 0 ? selected.length - visible.length : 0;
+    const { selectedValues, maxOptionsVisible, pill, size } = this;
+    const max = Number.isNaN(maxOptionsVisible) ? 3 : Math.max(0, maxOptionsVisible ?? 3);
+    const shown = max ? selectedValues.slice(0, max) : selectedValues;
+    const hiddenCount = selectedValues.length - shown.length;
 
     return html`
       <div part="tags" class="tags">
-        ${visible.map(value => {
-          const label = this.labelForValue(value);
-          const removeLabel = this.localize.term('removeTag', label);
+        ${shown.map(
+          value => html`
+            <wa-tag
+              part="tag"
+              exportparts="
+                content:tag__content,
+                remove-button:tag__remove-button,
+                remove-button__button:tag__remove-button__button
+              "
+              size=${size}
+              ?pill=${pill}
+              with-remove
+              @mousedown=${keepFocus}
+              @wa-remove=${(event: WaRemoveEvent) => {
+                event.stopPropagation();
 
-          return html`
-            <span class="tag">
-              <span class="tag-label">${label}</span>
-              <button
-                class="tag-remove"
-                type="button"
-                aria-label=${removeLabel}
-                ?disabled=${this.disabled}
-                @mousedown=${this.preventFocusLoss}
-                @click=${(event: MouseEvent) => this.handleTagRemove(event, value)}
-              >
-                ×
-              </button>
-            </span>
-          `;
-        })}
-        ${overflow > 0 ? html`<span class="tag tag-overflow">+${overflow}</span>` : ''}
+                if (!this.disabled) {
+                  this.deselect(value);
+                  this.focus({ preventScroll: true });
+                }
+              }}
+              >${this.labelOf(value)}</wa-tag
+            >
+          `,
+        )}
+        ${hiddenCount > 0
+          ? html`<wa-tag part="tag" exportparts="content:tag__content" size=${size} ?pill=${pill}
+              >+${hiddenCount}</wa-tag
+            >`
+          : nothing}
       </div>
     `;
   }
 
-  render() {
-    const hasLabelSlot = this.hasSlotController.test('label', 'withLabel');
-    const hasHintSlot = this.hasSlotController.test('hint', 'withHint');
-    const hasLabel = Boolean(this.label) || hasLabelSlot;
-    const hasHint = Boolean(this.hint) || hasHintSlot;
-    const showClear = this.withClear && !this.disabled && (this.selectedValues.length > 0 || this.query.length > 0);
-    const createLabel = this.localize.term('createOption', this.query.trim());
+  override render() {
+    const hasLabel = Boolean(this.label) || this.hasSlotController.test('label', 'withLabel');
+    const hasHint = Boolean(this.hint) || this.hasSlotController.test('hint', 'withHint');
+    const name = hasLabel ? nothing : this.localize.term('searchOptions');
+    const isCreateActive = this.active === 'create';
+    const [value] = this.selectedValues;
+    const text = this.typed ?? (this.multiple || value === undefined ? '' : this.labelOf(value));
 
     return html`
       <div part="form-control" class="form-control">
@@ -1422,15 +648,15 @@ export default class WaPcsCombobox extends WebAwesomeFormAssociatedElement {
           id="label"
           part="form-control-label"
           class=${classMap({ label: true, 'has-label': hasLabel })}
+          for="input"
           aria-hidden=${hasLabel ? 'false' : 'true'}
-          @click=${this.handleLabelClick}
         >
           <slot name="label">${this.label}</slot>
         </label>
 
         <div part="form-control-input" class="form-control-input">
           <wa-popup
-            class="combobox-popup"
+            class="popup"
             placement=${this.placement}
             distance="4"
             ?active=${this.open}
@@ -1440,13 +666,19 @@ export default class WaPcsCombobox extends WebAwesomeFormAssociatedElement {
             auto-size="vertical"
             auto-size-padding="10"
           >
-            <div part="combobox input-wrapper" class="combobox" slot="anchor" @mousedown=${this.handleControlMouseDown}>
+            <div
+              slot="anchor"
+              part="combobox input-wrapper"
+              class=${classMap({ control: true, 'has-tags': this.multiple && this.hasValue })}
+              @mousedown=${this.handleBoxMouseDown}
+            >
               <slot name="start" part="start" class="start"></slot>
 
-              ${this.multiple ? this.renderTags() : ''}
+              ${this.multiple && this.hasValue ? this.renderTags() : nothing}
 
               <input
-                part="display-input input"
+                part="input"
+                id="input"
                 class="input"
                 type="text"
                 autocomplete="off"
@@ -1457,29 +689,27 @@ export default class WaPcsCombobox extends WebAwesomeFormAssociatedElement {
                 aria-haspopup="listbox"
                 aria-controls="listbox"
                 aria-expanded=${this.open ? 'true' : 'false'}
+                aria-activedescendant=${isCreateActive ? 'create-option' : nothing}
                 aria-describedby="hint"
+                aria-label=${name}
+                aria-invalid=${this.hasInteracted && !this.validity?.valid ? 'true' : nothing}
                 aria-required=${this.required ? 'true' : 'false'}
-                aria-labelledby=${ifDefined(hasLabel ? 'label' : undefined)}
-                aria-label=${ifDefined(hasLabel ? undefined : this.localize.term('searchOptions'))}
-                placeholder=${ifDefined(this.placeholder || undefined)}
+                placeholder=${this.placeholder || nothing}
                 ?disabled=${this.disabled}
-                .value=${this.inputDisplayValue()}
-                @input=${this.handleInput}
-                @change=${this.handleNativeChange}
+                .value=${live(text)}
+                @input=${this.handleTyping}
                 @focus=${this.handleFocus}
                 @keydown=${this.handleKeyDown}
               />
 
-              ${showClear
+              ${this.withClear && !this.disabled && (this.hasValue || this.typed)
                 ? html`
                     <button
                       part="clear-button"
-                      class="clear-button"
                       type="button"
                       tabindex="-1"
                       aria-label=${this.localize.term('clearEntry')}
-                      ?disabled=${this.disabled}
-                      @mousedown=${this.preventFocusLoss}
+                      @mousedown=${keepFocus}
                       @click=${this.handleClearClick}
                     >
                       <slot name="clear-icon">
@@ -1487,15 +717,13 @@ export default class WaPcsCombobox extends WebAwesomeFormAssociatedElement {
                       </slot>
                     </button>
                   `
-                : ''}
+                : nothing}
 
               <slot name="end" part="end" class="end"></slot>
 
-              <span part="expand-icon" class="expand-icon" aria-hidden="true">
-                <slot name="expand-icon">
-                  <wa-icon name="chevron-down" library="system" variant="solid"></wa-icon>
-                </slot>
-              </span>
+              <slot name="expand-icon" part="expand-icon" aria-hidden="true">
+                <wa-icon library="system" name="chevron-down" variant="solid"></wa-icon>
+              </slot>
             </div>
 
             <div
@@ -1503,30 +731,31 @@ export default class WaPcsCombobox extends WebAwesomeFormAssociatedElement {
               part="listbox"
               class="listbox"
               role="listbox"
-              aria-labelledby="label"
+              aria-labelledby=${hasLabel ? 'label' : nothing}
+              aria-label=${name}
               aria-multiselectable=${this.multiple ? 'true' : 'false'}
               tabindex="-1"
+              @mousedown=${keepFocus}
+              @mouseover=${this.handleRowHover}
+              @click=${this.handleRowClick}
             >
-              <slot id="options-slot" @slotchange=${this.handleSlotChange}></slot>
-              ${this.hasCreateRow
+              <slot></slot>
+              ${this.popup.isOpen && this.rows.includes('create')
                 ? html`
                     <div
                       id="create-option"
                       part="create-option"
-                      class=${classMap({ 'create-option': true, current: this.createActive })}
+                      class=${classMap({ 'create-option': true, current: isCreateActive })}
                       role="option"
-                      aria-selected=${this.createActive ? 'true' : 'false'}
-                      @mousedown=${this.preventFocusLoss}
-                      @mouseenter=${this.handleCreateHover}
-                      @click=${this.handleCreateClick}
+                      aria-selected=${isCreateActive ? 'true' : 'false'}
                     >
-                      ${createLabel}
+                      ${this.localize.term('createOption', this.query)}
                     </div>
                   `
-                : ''}
-              ${this.hasNoResults
+                : nothing}
+              ${this.popup.isOpen && this.isEmpty
                 ? html`<div part="no-results" class="no-results">${this.localize.term('noResults')}</div>`
-                : ''}
+                : nothing}
             </div>
           </wa-popup>
         </div>
@@ -1535,7 +764,7 @@ export default class WaPcsCombobox extends WebAwesomeFormAssociatedElement {
           id="hint"
           name="hint"
           part="hint"
-          class=${classMap({ 'has-slotted': hasHintSlot, 'has-hint': Boolean(this.hint) })}
+          class=${classMap({ 'has-slotted': hasHint })}
           aria-hidden=${hasHint ? 'false' : 'true'}
           >${this.hint}</slot
         >

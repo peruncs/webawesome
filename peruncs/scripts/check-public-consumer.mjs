@@ -77,23 +77,6 @@ function startFixtureServer(distDir, uploadUrl) {
   });
 }
 
-async function setPickerFiles(page, selector, filename, content) {
-  await page.evaluate(
-    async ({ selector, filename, content }) => {
-      const picker = document.querySelector(selector);
-      await customElements.whenDefined('wa-pcs-file-input');
-      await picker.updateComplete;
-      const input = picker.shadowRoot.querySelector('input[type="file"]');
-      const transfer = new DataTransfer();
-      transfer.items.add(new File([content], filename, { type: 'text/plain' }));
-      input.files = transfer.files;
-      input.dispatchEvent(new Event('change', { bubbles: true }));
-      await picker.updateComplete;
-    },
-    { selector, filename, content },
-  );
-}
-
 async function addUploadFile(page, selector, filename, content) {
   await page.evaluate(
     async ({ selector, filename, content }) => {
@@ -163,12 +146,39 @@ async function main() {
       ),
     );
 
-    // 1. Plain HTML multipart form with the standalone picker.
+    // 1. Plain HTML multipart form with the standalone picker and real chooser events.
     const nativeContent = 'native form bytes\n';
-    await setPickerFiles(page, '#native-picker', 'native.txt', nativeContent);
+    await page.evaluate(() => {
+      const picker = document.getElementById('native-picker');
+      const form = document.getElementById('native-form');
+      window.__nativePickerEvents = [];
+      for (const type of ['input', 'change']) {
+        picker.addEventListener(type, event => {
+          const files = picker.files.map(file => file.name);
+          const formNames = [...new FormData(form).getAll('doc')].map(entry =>
+            entry instanceof File ? entry.name : String(entry),
+          );
+          window.__nativePickerEvents.push({ type: event.type, files, formNames });
+        });
+      }
+    });
+    await page.locator('#native-picker input[type="file"]').setInputFiles({
+      name: 'native.txt',
+      mimeType: 'text/plain',
+      buffer: Buffer.from(nativeContent),
+    });
+    await page.waitForFunction(() => document.getElementById('native-picker').files.length === 1);
     assert.deepEqual(await page.evaluate(() => document.getElementById('native-picker').files.map(file => file.name)), [
       'native.txt',
     ]);
+    assert.deepEqual(
+      await page.evaluate(() => window.__nativePickerEvents),
+      [
+        { type: 'input', files: ['native.txt'], formNames: ['native.txt'] },
+        { type: 'change', files: ['native.txt'], formNames: ['native.txt'] },
+      ],
+      'native picker must emit one input/change pair with synchronous FormData',
+    );
     assert.equal(uploadServer.requests.length, 0, 'picking a file alone must not send a request');
     const nativeResponsePromise = page.waitForResponse(
       response => response.url().startsWith(`${uploadServer.url}/upload`) && response.request().method() === 'POST',
@@ -194,14 +204,14 @@ async function main() {
       'queued',
       'picking must not start work before the user starts',
     );
-    await page.locator('#builtin-upload button[data-action="start"]').click();
+    await page.locator('#builtin-upload [data-action="start"]').click();
     await page.waitForFunction(() => document.getElementById('builtin-upload').items[0].status === 'transferring');
     const progressBar = page.locator('#builtin-upload [part~="progress"]').first();
     assert.equal(await progressBar.isVisible(), true, 'transferring item must show a visible progress bar');
-    assert.match(await progressBar.getAttribute('aria-valuetext'), /Uploading/);
-    await page.locator('#builtin-upload button[data-action="cancel"]').click();
+    assert.match(await progressBar.getAttribute('label'), /Uploading/);
+    await page.locator('#builtin-upload [data-action="cancel"]').click();
     await page.waitForFunction(() => document.getElementById('builtin-upload').items[0].status === 'canceled');
-    await page.locator('#builtin-upload button[data-action="retry"]').click();
+    await page.locator('#builtin-upload [data-action="retry"]').click();
     await page.waitForFunction(
       () =>
         document.getElementById('builtin-upload').items[0].status === 'transferring' ||

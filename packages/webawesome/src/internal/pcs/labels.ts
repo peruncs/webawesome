@@ -1,111 +1,76 @@
-import { PCS_LABEL_KEYS, PCS_OVERRIDABLE_CORE_KEYS, PCS_PRESET_KEYS, type PcsPresetKey } from './catalog.js';
+import { isPlainObject } from '../../utilities/clone.js';
+import {
+  PCS_LABEL_DEFAULTS,
+  PCS_OVERRIDABLE_CORE_KEYS,
+  type PcsCoreLabelKey,
+  type PcsLabelKey,
+  type PcsPresetKey,
+} from './catalog.js';
+
+type PcsTextLabelKey = Exclude<PcsLabelKey, 'presets'> | PcsCoreLabelKey;
 
 /**
  * A validated, plain-object map of label overrides. Values are text; nested keys are allowed only under `presets`.
  */
-export type PcsLabels = Record<string, string | Partial<Record<PcsPresetKey, string>>>;
+export type PcsLabels = Partial<Record<PcsTextLabelKey, string>> & {
+  presets?: Partial<Record<PcsPresetKey, string>>;
+};
 
-const ALLOWED_KEYS: ReadonlySet<string> = new Set([...PCS_LABEL_KEYS, ...PCS_OVERRIDABLE_CORE_KEYS]);
-const PRESET_KEYS: ReadonlySet<string> = new Set(PCS_PRESET_KEYS);
+/**
+ * Label overrides for form-associated `wa-pcs-*` elements. The inherited `labels` getter returns
+ * `ElementInternals.labels` (`NodeList`), so the intersection keeps the override compatible with the base
+ * declaration while preserving label-map property access for consumers.
+ */
+export type PcsFormLabels = PcsLabels & NodeList;
 
-export function isPlainObject(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
-    return false;
+const TEXT_KEYS: ReadonlySet<string> = new Set([...Object.keys(PCS_LABEL_DEFAULTS), ...PCS_OVERRIDABLE_CORE_KEYS]);
+const PRESET_KEYS: ReadonlySet<string> = new Set(Object.keys(PCS_LABEL_DEFAULTS.presets));
+
+/** The entries of `source` that have an allowed key and a text. */
+const textsOf = (source: Record<string, unknown>, allowed: ReadonlySet<string>): Record<string, string> =>
+  Object.fromEntries(
+    Object.entries(source).filter(
+      (entry): entry is [string, string] =>
+        allowed.has(entry[0]) && typeof entry[1] === 'string' && entry[1].trim() !== '',
+    ),
+  );
+
+function parse(input: unknown): unknown {
+  if (typeof input !== 'string') {
+    return input;
   }
 
-  const proto = Object.getPrototypeOf(value);
-
-  return proto === Object.prototype || proto === null;
+  try {
+    return JSON.parse(input);
+  } catch {
+    return null;
+  }
 }
 
 /**
- * Accepts a plain object, JSON text or `null` and returns a clean label map. Unknown keys and invalid
- * entries are dropped without throwing, so a typo never breaks an element.
+ * Accepts a plain object, JSON text or `null` and returns a clean label map. Unknown keys and invalid entries are
+ * dropped without throwing, so a typo never breaks an element.
  */
 export function sanitizePcsLabels(input: unknown): PcsLabels {
-  let source = input;
-
-  if (typeof source === 'string') {
-    const text = source.trim();
-
-    if (!text) {
-      return {};
-    }
-
-    try {
-      source = JSON.parse(text);
-    } catch {
-      return {};
-    }
-  }
+  const source = parse(input);
 
   if (!isPlainObject(source)) {
     return {};
   }
 
-  const labels: PcsLabels = {};
+  const presets = isPlainObject(source.presets) ? textsOf(source.presets, PRESET_KEYS) : {};
 
-  for (const [key, value] of Object.entries(source)) {
-    if (!ALLOWED_KEYS.has(key)) {
-      continue;
-    }
-
-    if (key === 'presets') {
-      if (!isPlainObject(value)) {
-        continue;
-      }
-
-      const presets: Partial<Record<PcsPresetKey, string>> = {};
-
-      for (const [presetKey, presetValue] of Object.entries(value)) {
-        if (PRESET_KEYS.has(presetKey) && typeof presetValue === 'string' && presetValue.trim()) {
-          presets[presetKey as PcsPresetKey] = presetValue;
-        }
-      }
-
-      if (Object.keys(presets).length > 0) {
-        labels.presets = presets;
-      }
-
-      continue;
-    }
-
-    if (typeof value === 'string' && value.trim()) {
-      labels[key] = value;
-    }
-  }
-
-  return labels;
+  return { ...textsOf(source, TEXT_KEYS), ...(Object.keys(presets).length > 0 ? { presets } : {}) };
 }
 
-/** Merges label layers, later layers win, and merges `presets` key by key. */
-export function mergePcsLabels(...layers: unknown[]): PcsLabels {
-  const merged: PcsLabels = {};
+/** Merges label layers into a new map. Later layers win, and `presets` merge key by key. */
+export function mergePcsLabels(...layers: (PcsLabels | undefined)[]): PcsLabels {
+  const presets = Object.assign({}, ...layers.map(layer => layer?.presets)) as PcsLabels['presets'];
 
-  for (const layer of layers) {
-    const clean = sanitizePcsLabels(layer);
-
-    for (const [key, value] of Object.entries(clean)) {
-      if (key === 'presets' && value && typeof value === 'object') {
-        const current = merged.presets && typeof merged.presets === 'object' ? merged.presets : {};
-        merged.presets = { ...current, ...value };
-      } else if (typeof value === 'string') {
-        merged[key] = value;
-      }
-    }
-  }
-
-  return merged;
+  return { ...Object.assign({}, ...layers), ...(Object.keys(presets!).length > 0 ? { presets } : {}) };
 }
 
-export function samePcsLabels(a: PcsLabels, b: PcsLabels): boolean {
-  return JSON.stringify(a) === JSON.stringify(b);
-}
-
-/** Fills `{value}` placeholders in a label template. */
-export function formatPcsTemplate(template: string, value: unknown): string {
-  return template.split('{value}').join(String(value));
-}
+export const samePcsLabels = (a: PcsLabels, b: PcsLabels): boolean => JSON.stringify(a) === JSON.stringify(b);
 
 /** Lit property converter for the `labels` attribute: JSON text to a validated override, or `{}` when invalid. */
 export const pcsLabelsConverter = {

@@ -1,16 +1,19 @@
+import { replaceImageExtension, type PcsImageCrop } from '../internal/pcs/image-geometry.js';
+import {
+  DEFAULT_IMAGE_QUALITY,
+  imageLimitViolation,
+  renderImage,
+  type PcsImageLimits,
+  type PcsImageSurface,
+  type PcsImageWorkerOptions,
+  type PcsImageWorkerPart,
+  type PcsImageWorkerRequest,
+  type PcsImageWorkerResponse,
+} from '../internal/pcs/image-processing.js';
+import { isBlob, isPreparedPart } from '../internal/pcs/prepared-part.js';
 import { getBasePath } from './base-path.js';
-import type { PcsImageWorkerOptions, PcsImageWorkerRequest, PcsImageWorkerResponse } from './pcs-image-worker.js';
-import { computeTargetSize, replaceImageExtension } from './pcs-image-worker.js';
 import type { PcsPreparedPart, PcsUploadContext, PcsUploadPrepare } from './pcs-upload.js';
-import { pcsAbortError, throwIfPcsAborted } from './pcs-upload.js';
-
-/** Normalized crop rectangle: x, y, width and height are fractions (0-1) of the oriented image. */
-export interface PcsImageCrop {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-}
+import { isPcsAbortError, pcsAbortError, throwIfPcsAborted } from './pcs-upload.js';
 
 /** One prepared output variant. */
 export interface PcsImageVariant {
@@ -46,11 +49,16 @@ export interface PcsImagePrepareOptions {
   /** Resolves a crop from the queue context when `crops` has no entry. */
   getCrop?: (ctx: PcsUploadContext & { file: File }) => PcsImageCrop | undefined;
   variants?: readonly PcsImageVariant[];
-  /** Largest file (bytes) allowed to fall back to main-thread processing; default 10 MiB. */
-  mainThreadLimitBytes?: number;
+  /** Milliseconds to wait for the worker before it is terminated and the fallback runs. Default 30000; 0 waits forever. */
+  workerTimeout?: number;
+  /** Bounds for the main-thread fallback. Work above a bound fails with `PcsImagePrepareError`. */
+  mainThreadLimits?: Partial<PcsImageLimits>;
   /** Optional AVIF support. Without an encoder, requests fall back to WebP unless disabled. */
   avif?: { encoder?: PcsAvifEncoder; fallbackToWebP?: boolean };
 }
+
+export type { PcsImageCrop } from '../internal/pcs/image-geometry.js';
+export type { PcsImageLimits } from '../internal/pcs/image-processing.js';
 
 /** Recoverable preparation failure. */
 export class PcsImagePrepareError extends Error {
@@ -60,7 +68,18 @@ export class PcsImagePrepareError extends Error {
   }
 }
 
-const DEFAULT_MAIN_THREAD_LIMIT = 10 * 1024 * 1024;
+const DEFAULT_WORKER_TIMEOUT = 30_000;
+
+/** One 50-megapixel phone photo fits; every output stays inside the canvas area that mobile Safari supports. */
+const DEFAULT_MAIN_THREAD_LIMITS: PcsImageLimits = {
+  fileBytes: 10 * 1024 * 1024,
+  sourcePixels: 50_000_000,
+  outputDimension: 8192,
+  outputPixels: 16_777_216,
+  variants: 8,
+  totalOutputPixels: 50_000_000,
+};
+
 let nextRequestId = 0;
 
 interface PrepareJob {
@@ -69,95 +88,34 @@ interface PrepareJob {
   encodeAvif?: boolean;
 }
 
-interface ProcessedPart {
-  blob: Blob;
-  filename: string;
-  width?: number;
-  height?: number;
-  mimeType: string;
-}
+type ProcessedPart = Pick<PcsImageWorkerPart, 'blob' | 'filename'>;
 
-function isCdnBuild(): boolean {
-  try {
-    return import.meta.url.includes('/dist-cdn/');
-  } catch {
-    return false;
-  }
-}
+const SIZE_OPTIONS = ['width', 'height', 'maxWidth', 'maxHeight'] as const;
 
-function abortError(): Error {
-  return pcsAbortError();
-}
+const sizeOf = (options: PcsImageWorkerOptions): PcsImageWorkerOptions =>
+  Object.fromEntries(SIZE_OPTIONS.filter(name => Number(options[name]) > 0).map(name => [name, options[name]]));
 
-function clampCrop(crop: PcsImageCrop | undefined): PcsImageCrop {
-  if (!crop || typeof crop !== 'object') {
-    return { x: 0, y: 0, width: 1, height: 1 };
-  }
+const hasSize = (options: PcsImageWorkerOptions): boolean => Object.keys(sizeOf(options)).length > 0;
 
-  const finite = (value: unknown, fallback: number) =>
-    typeof value === 'number' && Number.isFinite(value) ? value : fallback;
-  const x = Math.min(1, Math.max(0, finite(crop.x, 0)));
-  const y = Math.min(1, Math.max(0, finite(crop.y, 0)));
-  const width = Math.min(1 - x, Math.max(0.0001, finite(crop.width, 1)));
-  const height = Math.min(1 - y, Math.max(0.0001, finite(crop.height, 1)));
-
-  return { x, y, width, height };
-}
-
-function hasDimensions(options: PcsImagePrepareOptions): boolean {
-  return [options.width, options.height, options.maxWidth, options.maxHeight].some(
-    value => typeof value === 'number' && Number.isFinite(value) && value > 0,
-  );
-}
-
+/** One job per variant, or one for the whole image. A variant without a size of its own gets the general size. */
 function buildJobs(file: File, ctx: PcsUploadContext, options: PcsImagePrepareOptions): PrepareJob[] {
-  const crop =
-    options.crop ??
-    (options.crops && ctx.id ? options.crops[ctx.id] : undefined) ??
-    options.getCrop?.({ ...ctx, file });
+  const crop = options.crop ?? options.crops?.[ctx.id] ?? options.getCrop?.({ ...ctx, file });
+  const variants: readonly PcsImageVariant[] = options.variants?.length ? options.variants : [{ name: 'original' }];
 
-  const jobs: PrepareJob[] = [];
-
-  if (options.variants && options.variants.length > 0) {
-    for (const variant of options.variants) {
-      const variantHasDimensions = [variant.width, variant.height, variant.maxWidth, variant.maxHeight].some(
-        value => typeof value === 'number' && Number.isFinite(value) && value > 0,
-      );
-      const jobOptions: PcsImageWorkerOptions = {
-        crop,
-        quality: variant.quality ?? options.quality,
-        mimeType: variant.mimeType ?? options.mimeType,
-        ...(variantHasDimensions
-          ? {}
-          : {
-              maxWidth: options.maxWidth,
-              maxHeight: options.maxHeight,
-              width: options.width,
-              height: options.height,
-            }),
-        ...(variant.maxWidth !== undefined ? { maxWidth: variant.maxWidth } : {}),
-        ...(variant.maxHeight !== undefined ? { maxHeight: variant.maxHeight } : {}),
-        ...(variant.width !== undefined ? { width: variant.width } : {}),
-        ...(variant.height !== undefined ? { height: variant.height } : {}),
-      };
-      jobs.push({ name: variant.name || 'variant', options: jobOptions });
-    }
-  } else {
-    jobs.push({
-      name: 'original',
-      options: {
-        crop,
-        maxWidth: options.maxWidth,
-        maxHeight: options.maxHeight,
-        width: options.width,
-        height: options.height,
-        quality: options.quality,
-        mimeType: options.mimeType,
+  return variants.map(variant =>
+    resolveAvif(
+      {
+        name: variant.name,
+        options: {
+          crop,
+          quality: variant.quality ?? options.quality,
+          mimeType: variant.mimeType ?? options.mimeType,
+          ...sizeOf(hasSize(variant) ? variant : options),
+        },
       },
-    });
-  }
-
-  return jobs.map(job => resolveAvif(job, options));
+      options,
+    ),
+  );
 }
 
 function resolveAvif(job: PrepareJob, options: PcsImagePrepareOptions): PrepareJob {
@@ -166,7 +124,8 @@ function resolveAvif(job: PrepareJob, options: PcsImagePrepareOptions): PrepareJ
   }
 
   if (options.avif?.encoder) {
-    return { ...job, encodeAvif: true, options: { ...job.options, mimeType: 'image/webp' } };
+    // PNG is lossless, so the encoder does not transcode lossy WebP output. `applyAvifEncoder()` validates the result.
+    return { ...job, encodeAvif: true, options: { ...job.options, mimeType: 'image/png' } };
   }
 
   if (options.avif?.fallbackToWebP === false) {
@@ -188,276 +147,235 @@ function applyAvifEncoder(
     return Promise.resolve(processed);
   }
 
-  return encoder(processed.blob, { quality: job.options.quality ?? 0.85, signal }).then(encoded => {
-    if (!(encoded instanceof Blob) || encoded.size === 0) {
+  return encoder(processed.blob, { quality: job.options.quality ?? DEFAULT_IMAGE_QUALITY, signal }).then(encoded => {
+    if (!isBlob(encoded) || encoded.size === 0) {
       throw new PcsImagePrepareError('The AVIF encoder returned no image data');
     }
 
-    const blob = encoded.type === 'image/avif' ? encoded : new Blob([encoded], { type: 'image/avif' });
+    if (encoded.type.toLowerCase() !== 'image/avif') {
+      throw new PcsImagePrepareError('The AVIF encoder must return an image/avif Blob');
+    }
 
-    return {
-      blob,
-      filename: replaceImageExtension(processed.filename, 'image/avif'),
-      width: processed.width,
-      height: processed.height,
-      mimeType: 'image/avif',
-    };
+    return { blob: encoded, filename: replaceImageExtension(processed.filename, 'image/avif') };
   });
 }
 
-function resolveWorkerUrl(options: PcsImagePrepareOptions): string | null {
-  if (options.createWorker) {
+/** Creates the worker, or answers null when there is no script for it: only the CDN build ships one next to itself. */
+function startWorker({ createWorker, workerUrl }: PcsImagePrepareOptions): { worker: Worker; revoke(): void } | null {
+  if (createWorker) {
+    return { worker: createWorker(), revoke() {} };
+  }
+
+  const script =
+    workerUrl ?? (import.meta.url.includes('/dist-cdn/') ? getBasePath('utilities/pcs-image-worker.js') : null);
+
+  if (!script) {
     return null;
   }
 
-  if (options.workerUrl) {
-    return options.workerUrl;
+  const url = new URL(script, document.baseURI);
+
+  if (url.origin === new URL(document.baseURI).origin) {
+    return { worker: new Worker(url, { type: 'module' }), revoke() {} };
   }
 
-  if (isCdnBuild() && typeof document !== 'undefined') {
-    const raw = getBasePath('utilities/pcs-image-worker.js');
-
-    try {
-      return new URL(raw, document.baseURI).href;
-    } catch {
-      return raw;
-    }
-  }
-
-  return null;
-}
-
-function createWorkerInstance(url: string, options: PcsImagePrepareOptions): { worker: Worker; revoke: () => void } {
-  if (options.createWorker) {
-    return { worker: options.createWorker(), revoke: () => {} };
-  }
-
-  let target = url;
-  let bootstrapUrl: string | null = null;
-  const canUseUrls =
-    typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function' && typeof Blob !== 'undefined';
+  // A worker script must come from the page's own origin, so a script of that origin imports the other one.
+  const bootstrap = new Blob([`import ${JSON.stringify(url.href)};`], { type: 'text/javascript' });
+  const bootstrapUrl = URL.createObjectURL(bootstrap);
 
   try {
-    if (typeof document !== 'undefined' && canUseUrls) {
-      const resolved = new URL(url, document.baseURI);
-      const pageOrigin = new URL(document.baseURI).origin;
-
-      if (resolved.origin !== pageOrigin) {
-        const code = `import ${JSON.stringify(resolved.href)};`;
-        bootstrapUrl = URL.createObjectURL(new Blob([code], { type: 'text/javascript' }));
-        target = bootstrapUrl;
-      } else {
-        target = resolved.href;
-      }
-    }
-  } catch {
-    target = url;
-  }
-
-  let revoked = false;
-  const revoke = () => {
-    if (revoked || !bootstrapUrl) {
-      return;
-    }
-
-    revoked = true;
-
-    try {
-      URL.revokeObjectURL(bootstrapUrl);
-    } catch {
-      // Revoking an already released URL must not mask the real result.
-    }
-  };
-
-  try {
-    return { worker: new Worker(target, { type: 'module' }), revoke };
+    return { worker: new Worker(bootstrapUrl, { type: 'module' }), revoke: () => URL.revokeObjectURL(bootstrapUrl) };
   } catch (error) {
-    revoke();
+    URL.revokeObjectURL(bootstrapUrl);
     throw error;
   }
 }
 
-interface WorkerSession {
-  worker: Worker;
-  revoke: () => void;
-  requestId: string;
-}
-
-function runWorkerJob(
-  session: WorkerSession,
-  job: PrepareJob,
-  file: Blob,
+/** Runs all jobs in one worker request. The worker is terminated and its URL revoked on every outcome. */
+async function processInWorker(
+  { worker, revoke }: { worker: Worker; revoke(): void },
+  file: File,
+  jobs: PrepareJob[],
+  options: PcsImagePrepareOptions,
   signal: AbortSignal,
-): Promise<PcsImageWorkerResponse> {
-  const { worker, requestId } = session;
+): Promise<ProcessedPart[]> {
+  const id = `pcs-image-${++nextRequestId}`;
+  const timeout = options.workerTimeout ?? DEFAULT_WORKER_TIMEOUT;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let onAbort: (() => void) | undefined;
 
-  return new Promise<PcsImageWorkerResponse>((resolve, reject) => {
-    let settled = false;
+  try {
+    return await new Promise<ProcessedPart[]>((resolve, reject) => {
+      const fail = (message: string) => reject(new PcsImagePrepareError(message));
 
-    const cleanup = () => {
-      worker.onmessage = null;
-      worker.onerror = null;
+      // The worker serves this request only and is terminated below, so it needs no message.
+      onAbort = () => reject(pcsAbortError());
+      signal.addEventListener('abort', onAbort, { once: true });
+
+      if (timeout > 0 && Number.isFinite(timeout)) {
+        timer = setTimeout(() => fail(`The image worker did not answer within ${timeout}ms`), timeout);
+      }
+
+      worker.onerror = event => fail(event.message || 'Image worker failed');
+      worker.onmessageerror = () => fail('The image worker sent an unreadable message');
+      // Replies for another request are ignored; the timeout covers a worker that never answers this one.
+      worker.onmessage = (event: MessageEvent) => {
+        const data = event.data as PcsImageWorkerResponse | null | undefined;
+
+        if (data?.id !== id) {
+          return;
+        }
+
+        if (!data.ok) {
+          fail(data.error || 'Image preparation failed');
+          return;
+        }
+
+        // One job is answered with `part`, several with one named entry for each job, in the same order.
+        const results = jobs.length > 1 ? data.parts : [{ name: jobs[0].name, part: data.part }];
+        const isComplete =
+          Array.isArray(results) &&
+          results.length === jobs.length &&
+          jobs.every((job, index) => results[index]?.name === job.name && isPreparedPart(results[index].part));
+
+        if (isComplete) {
+          resolve(results.map(result => result.part!));
+        } else {
+          fail('The image worker returned incomplete image data');
+        }
+      };
+
+      worker.postMessage(
+        (jobs.length > 1
+          ? { id, file, jobs: jobs.map(job => ({ name: job.name, options: job.options })) }
+          : { id, file, options: jobs[0].options }) satisfies PcsImageWorkerRequest,
+      );
+    });
+  } finally {
+    clearTimeout(timer);
+
+    if (onAbort) {
       signal.removeEventListener('abort', onAbort);
-    };
-    const finish = (fn: () => void) => {
-      if (settled) {
-        return;
-      }
-
-      settled = true;
-      cleanup();
-      fn();
-    };
-    const onAbort = () => {
-      try {
-        const cancel: PcsImageWorkerRequest = { id: requestId, cancel: true };
-        worker.postMessage(cancel);
-      } catch {
-        // The worker may already be gone; abort still resolves the promise.
-      }
-      finish(() => reject(abortError()));
-    };
-
-    if (signal.aborted) {
-      onAbort();
-      return;
     }
 
-    worker.onmessage = (event: MessageEvent) => {
-      const data = event.data as PcsImageWorkerResponse | null | undefined;
-
-      if (!data || data.id !== requestId) {
-        return;
-      }
-
-      if (data.ok && data.part) {
-        finish(() => resolve(data));
-      } else {
-        finish(() => reject(new PcsImagePrepareError(data.error || 'Image preparation failed')));
-      }
-    };
-    worker.onerror = (event: ErrorEvent) => {
-      finish(() => reject(new PcsImagePrepareError(event.message || 'Image worker failed')));
-    };
-    signal.addEventListener('abort', onAbort, { once: true });
-
-    try {
-      const request: PcsImageWorkerRequest = { id: requestId, file, options: job.options };
-      worker.postMessage(request);
-    } catch (error) {
-      finish(() => reject(error instanceof Error ? error : new PcsImagePrepareError(String(error))));
-    }
-  });
+    worker.terminate();
+    revoke();
+  }
 }
 
-function processedPartFromResponse(response: PcsImageWorkerResponse): ProcessedPart {
-  const part = response.part;
+/** Reads the image size without decoding the pixels. Answers `null` when the browser or page policy blocks it. */
+async function probeImageSize(file: Blob): Promise<{ width: number; height: number } | null> {
+  const url = URL.createObjectURL(file);
 
-  if (!part || !(part.blob instanceof Blob)) {
-    throw new PcsImagePrepareError('The image worker returned no image data');
+  try {
+    return await new Promise(resolve => {
+      const image = new Image();
+      image.onload = () => resolve({ width: image.naturalWidth, height: image.naturalHeight });
+      image.onerror = () => resolve(null);
+      image.src = url;
+    });
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+function createCanvasSurface(width: number, height: number): PcsImageSurface {
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+
+  return { canvas, encode: (type, quality) => new Promise(resolve => canvas.toBlob(resolve, type, quality)) };
+}
+
+async function processOnMainThread(
+  file: File,
+  jobs: PrepareJob[],
+  limits: PcsImageLimits,
+  signal: AbortSignal,
+): Promise<ProcessedPart[]> {
+  if (typeof createImageBitmap !== 'function' || typeof document === 'undefined') {
+    throw new Error('main-thread image processing is not available');
   }
 
-  return {
-    blob: part.blob,
-    filename: part.filename,
-    width: response.width,
-    height: response.height,
-    mimeType: part.mimeType || part.blob.type || 'image/webp',
+  const checkpoint = () => throwIfPcsAborted(signal);
+  const jobOptions = jobs.map(job => job.options);
+  const checkLimits = (size: { width: number; height: number }) => {
+    const violation = imageLimitViolation(size.width, size.height, jobOptions, limits);
+
+    if (violation) {
+      throw new Error(`too large for main-thread processing: ${violation}`);
+    }
   };
-}
 
-async function processOnMainThread(file: File, job: PrepareJob, signal: AbortSignal): Promise<ProcessedPart> {
-  throwIfPcsAborted(signal);
+  if (file.size > limits.fileBytes) {
+    throw new Error('the file is too large for main-thread processing');
+  }
 
-  if (typeof createImageBitmap !== 'function' || typeof document === 'undefined') {
-    throw new PcsImagePrepareError('Main-thread image processing is not available');
+  checkpoint();
+
+  // A small file can decode to a very large image, so check the size before decoding whenever it can be read.
+  const size = await probeImageSize(file);
+  checkpoint();
+
+  if (size) {
+    checkLimits(size);
   }
 
   const bitmap = await createImageBitmap(file);
 
   try {
-    throwIfPcsAborted(signal);
-    const crop = clampCrop(job.options.crop);
-    const sx = Math.min(bitmap.width - 1, Math.max(0, Math.round(crop.x * bitmap.width)));
-    const sy = Math.min(bitmap.height - 1, Math.max(0, Math.round(crop.y * bitmap.height)));
-    const sw = Math.max(1, Math.min(bitmap.width - sx, Math.round(crop.width * bitmap.width)));
-    const sh = Math.max(1, Math.min(bitmap.height - sy, Math.round(crop.height * bitmap.height)));
-    const size = computeTargetSize(sw, sh, job.options);
-    const canvas = document.createElement('canvas');
-    canvas.width = size.width;
-    canvas.height = size.height;
-    const context = canvas.getContext('2d');
+    checkLimits(bitmap);
+    const results: ProcessedPart[] = [];
 
-    if (!context) {
-      throw new PcsImagePrepareError('Canvas 2D context is unavailable');
+    for (const options of jobOptions) {
+      results.push(await renderImage(bitmap, file.name, options, createCanvasSurface, checkpoint));
     }
 
-    context.drawImage(bitmap, sx, sy, sw, sh, 0, 0, size.width, size.height);
-    throwIfPcsAborted(signal);
-
-    const mimeType = job.options.mimeType || 'image/webp';
-    const quality =
-      typeof job.options.quality === 'number' && Number.isFinite(job.options.quality)
-        ? Math.min(1, Math.max(0, job.options.quality))
-        : 0.85;
-    const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, mimeType, quality));
-
-    throwIfPcsAborted(signal);
-
-    if (!blob || blob.size === 0) {
-      throw new PcsImagePrepareError(`The browser could not encode the image as ${mimeType}`);
-    }
-
-    const outputType = blob.type || mimeType;
-
-    return {
-      blob,
-      filename: replaceImageExtension(file.name || 'image', outputType),
-      width: size.width,
-      height: size.height,
-      mimeType: outputType,
-    };
+    return results;
   } finally {
-    bitmap.close?.();
+    bitmap.close();
   }
 }
 
-async function processOnMainThreadBounded(
+/** Runs the worker when one can be created, then the bounded main-thread fallback. */
+async function processImage(
   file: File,
   jobs: PrepareJob[],
+  options: PcsImagePrepareOptions,
   signal: AbortSignal,
-  limitBytes: number,
-  cause?: unknown,
 ): Promise<ProcessedPart[]> {
-  const reason = cause instanceof Error ? cause.message : 'worker unavailable';
+  let reason = 'worker unavailable';
 
-  if (file.size > limitBytes) {
-    throw new PcsImagePrepareError(
-      `Image preparation failed (${reason}) and the file is too large for main-thread processing`,
-    );
-  }
+  try {
+    const worker = startWorker(options);
 
-  const results: ProcessedPart[] = [];
-
-  for (const job of jobs) {
-    try {
-      results.push(await processOnMainThread(file, job, signal));
-    } catch (error) {
-      if (error instanceof Error && error.name === 'AbortError') {
-        throw error;
-      }
-
-      throw new PcsImagePrepareError(
-        `Image preparation failed (${reason}): ${error instanceof Error ? error.message : String(error)}`,
-      );
+    if (worker) {
+      return await processInWorker(worker, file, jobs, options, signal);
     }
+  } catch (error) {
+    if (isPcsAbortError(error)) {
+      throw error;
+    }
+
+    reason = errorMessage(error);
   }
 
-  return results;
+  try {
+    return await processOnMainThread(
+      file,
+      jobs,
+      { ...DEFAULT_MAIN_THREAD_LIMITS, ...options.mainThreadLimits },
+      signal,
+    );
+  } catch (error) {
+    throwIfPcsAborted(signal);
+
+    throw new PcsImagePrepareError(`Image preparation failed (${reason}): ${errorMessage(error)}`);
+  }
 }
 
-function defaultPart(file: File): PcsPreparedPart[] {
-  return [{ name: 'original', blob: file, filename: file.name }];
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }
 
 /**
@@ -469,68 +387,22 @@ export function createImagePrepare(options: PcsImagePrepareOptions = {}): PcsUpl
   return async (file: File, ctx: PcsUploadContext): Promise<readonly PcsPreparedPart[]> => {
     throwIfPcsAborted(ctx.signal);
 
-    const transformsRequested =
-      Boolean(options.crop) ||
-      Boolean(options.crops) ||
-      Boolean(options.getCrop) ||
-      (options.variants?.length ?? 0) > 0 ||
-      hasDimensions(options) ||
-      Boolean(options.mimeType);
+    const { crop, crops, getCrop, variants, mimeType } = options;
 
-    if (!transformsRequested) {
-      return defaultPart(file);
+    if (!(crop || crops || getCrop || variants?.length || mimeType || hasSize(options))) {
+      return [{ name: 'original', blob: file, filename: file.name }];
     }
 
     const jobs = buildJobs(file, ctx, options);
-    const limit = options.mainThreadLimitBytes ?? DEFAULT_MAIN_THREAD_LIMIT;
-    let processed: ProcessedPart[] = [];
-    let session: WorkerSession | undefined;
+    const processed = await processImage(file, jobs, options, ctx.signal);
+    const parts: PcsPreparedPart[] = [];
 
-    try {
-      const url = resolveWorkerUrl(options);
-
-      if (url === null && !options.createWorker) {
-        processed = await processOnMainThreadBounded(file, jobs, ctx.signal, limit);
-      } else {
-        try {
-          const instance = createWorkerInstance(url ?? '', options);
-          session = { ...instance, requestId: `pcs-image-${++nextRequestId}` };
-
-          for (const job of jobs) {
-            throwIfPcsAborted(ctx.signal);
-            const response = await runWorkerJob(session, job, file, ctx.signal);
-            processed.push(processedPartFromResponse(response));
-          }
-        } catch (error) {
-          if (error instanceof Error && error.name === 'AbortError') {
-            throw error;
-          }
-
-          processed = await processOnMainThreadBounded(file, jobs, ctx.signal, limit, error);
-        }
-      }
-
-      const parts: PcsPreparedPart[] = [];
-
-      for (let index = 0; index < jobs.length; index++) {
-        const job = jobs[index];
-        const result = await applyAvifEncoder(job, processed[index], options, ctx.signal);
-        throwIfPcsAborted(ctx.signal);
-        parts.push({ name: job.name, blob: result.blob, filename: result.filename });
-      }
-
-      return parts.length > 0 ? parts : defaultPart(file);
-    } finally {
-      if (session) {
-        try {
-          session.worker.terminate();
-        } catch {
-          // Terminating an already closed worker must not mask the result.
-        }
-        session.worker.onmessage = null;
-        session.worker.onerror = null;
-        session.revoke();
-      }
+    for (const [index, job] of jobs.entries()) {
+      const { blob, filename } = await applyAvifEncoder(job, processed[index], options, ctx.signal);
+      throwIfPcsAborted(ctx.signal);
+      parts.push({ name: job.name, blob, filename });
     }
+
+    return parts;
   };
 }

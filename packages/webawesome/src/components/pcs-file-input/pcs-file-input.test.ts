@@ -3,8 +3,10 @@
 
 import { expect, oneEvent } from '@open-wc/testing';
 import { html } from 'lit';
+import { waitForComponent } from '../../../../../peruncs/test/component-loaded.js';
 import { fixtures } from '../../internal/test/fixture.js';
 import { runFormControlBaseTests } from '../../internal/test/form-control-base-tests.js';
+import type WaButton from '../button/button.js';
 import type WaPcsFileInput from './pcs-file-input.js';
 
 const makeFile = (name: string, type = 'text/plain', content = 'hello') => new File([content], name, { type });
@@ -16,6 +18,7 @@ function selectNative(el: WaPcsFileInput, files: File[]) {
     transfer.items.add(file);
   }
   input.files = transfer.files;
+  input.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
   input.dispatchEvent(new Event('change', { bubbles: true }));
 }
 
@@ -33,6 +36,8 @@ function dropFiles(el: WaPcsFileInput, files: File[]) {
 function dropzoneOf(el: WaPcsFileInput) {
   return el.shadowRoot!.querySelector<HTMLElement>('[part~="dropzone"]')!;
 }
+
+waitForComponent('wa-pcs-file-input');
 
 describe('<wa-pcs-file-input>', () => {
   runFormControlBaseTests('wa-pcs-file-input');
@@ -86,84 +91,168 @@ describe('<wa-pcs-file-input>', () => {
         expect(native.accept).to.equal('image/*,.pdf');
       });
 
-      it('accepts files from the native picker and emits input then change', async () => {
-        const el = await fixture<WaPcsFileInput>(html`<wa-pcs-file-input label="Docs"></wa-pcs-file-input>`);
+      it('emits one input/change pair and exposes FormData synchronously to listeners', async () => {
+        const form = await fixture<HTMLFormElement>(html`
+          <form>
+            <wa-pcs-file-input name="docs" label="Docs"></wa-pcs-file-input>
+          </form>
+        `);
+        const el = form.querySelector<WaPcsFileInput>('wa-pcs-file-input')!;
         await el.updateComplete;
-        const events: string[] = [];
-        const inputEvent = oneEvent(el, 'input');
-        const changeEvent = oneEvent(el, 'change');
-        el.addEventListener('input', () => events.push('input'));
-        el.addEventListener('change', () => events.push('change'));
+        const order: string[] = [];
+        const filesSeenInListeners: string[] = [];
+        el.addEventListener('input', event => {
+          order.push('input');
+          filesSeenInListeners.push(...new FormData(form).getAll('docs').map(entry => (entry as File).name));
+          expect((event as InputEvent).composed).to.equal(true);
+        });
+        el.addEventListener('change', () => {
+          order.push('change');
+          filesSeenInListeners.push(...new FormData(form).getAll('docs').map(entry => (entry as File).name));
+        });
+        const file = makeFile('picked.txt', 'text/plain', 'native');
 
-        const first = makeFile('first.txt');
-        selectNative(el, [first]);
-        await inputEvent;
-        await changeEvent;
+        selectNative(el, [file]);
+        await el.updateComplete;
 
-        expect(events).to.deep.equal(['input', 'change']);
-        expect(el.files).to.have.lengthOf(1);
-        expect(el.files[0]).to.equal(first);
-        expect(el.shadowRoot!.querySelector('[part~="summary"]')!.textContent).to.include('first.txt');
+        expect(order).to.deep.equal(['input', 'change']);
+        expect(filesSeenInListeners).to.deep.equal(['picked.txt', 'picked.txt']);
+        expect(el.files).to.deep.equal([file]);
+        expect(el.shadowRoot!.querySelector('[part~="summary"]')!.textContent).to.equal('picked.txt');
+        // An empty native input reports the same file again.
         expect(el.shadowRoot!.querySelector<HTMLInputElement>('input[type="file"]')!.value).to.equal('');
       });
 
-      it('uses the internal capacity and getCapacity properties without attributes and evaluates live capacity', async () => {
-        const el = await fixture<WaPcsFileInput>(html`<wa-pcs-file-input multiple max-files="0"></wa-pcs-file-input>`);
-        await el.updateComplete;
-        expect(el.hasAttribute('capacity')).to.equal(false);
-        expect(el.hasAttribute('get-capacity')).to.equal(false);
-
-        let remaining = 1;
-        let calls = 0;
-        el.getCapacity = () => {
-          calls++;
-          return remaining;
-        };
-        const good = makeFile('one.txt');
-        const extra = makeFile('extra.txt');
-        const rejectedPromise = oneEvent(el, 'wa-pcs-file-reject');
-        dropFiles(el, [good, extra]);
-        const rejected = await rejectedPromise;
-        expect(el.files).to.deep.equal([good]);
-        expect(rejected.detail.rejected).to.have.lengthOf(1);
-        expect(rejected.detail.rejected[0].file).to.equal(extra);
-        expect(rejected.detail.rejected[0].reason).to.equal('count');
-        expect(calls).to.equal(1);
-
-        remaining = 0;
-        const fullRejectedPromise = oneEvent(el, 'wa-pcs-file-reject');
-        selectNative(el, [makeFile('full.txt')]);
-        const fullRejected = await fullRejectedPromise;
-        expect(fullRejected.detail.rejected[0].reason).to.equal('count');
-        expect(el.files).to.deep.equal([good]);
-        expect(calls).to.equal(2);
-
-        const explicitZero = await fixture<WaPcsFileInput>(
-          html`<wa-pcs-file-input multiple capacity="2" get-capacity="ignored"></wa-pcs-file-input>`,
+      it('shows slotted label and hint content', async () => {
+        const el = await fixture<WaPcsFileInput>(
+          html`<wa-pcs-file-input with-label with-hint>
+            <span slot="label">Slotted label</span>
+            <span slot="hint">Slotted hint</span>
+          </wa-pcs-file-input>`,
         );
-        explicitZero.capacity = 0;
-        await explicitZero.updateComplete;
-        const zeroRejectedPromise = oneEvent(explicitZero, 'wa-pcs-file-reject');
-        selectNative(explicitZero, [makeFile('zero.txt')]);
-        const zeroRejected = await zeroRejectedPromise;
-        expect(zeroRejected.detail.rejected[0].reason).to.equal('count');
-        expect(explicitZero.files).to.have.lengthOf(0);
-        expect(explicitZero.capacity).to.equal(0);
-        expect(explicitZero.getCapacity).to.equal(undefined);
+        const visible = (part: string) => getComputedStyle(el.shadowRoot!.querySelector(`[part~="${part}"]`)!).display;
+
+        expect(visible('form-control-label')).to.not.equal('none');
+        expect(visible('hint')).to.not.equal('none');
+        expect(dropzoneOf(el).getAttribute('aria-labelledby')).to.equal('label');
       });
 
-      it('replaces the selection on each accepted pick', async () => {
-        const el = await fixture<WaPcsFileInput>(html`<wa-pcs-file-input></wa-pcs-file-input>`);
-        const first = makeFile('first.txt');
-        const second = makeFile('second.txt');
+      it('refuses a drop on a disabled control without leaving the page', async () => {
+        const el = await fixture<WaPcsFileInput>(html`<wa-pcs-file-input disabled></wa-pcs-file-input>`);
 
-        selectNative(el, [first]);
+        for (const type of ['dragover', 'drop']) {
+          const event = new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: new DataTransfer() });
+          dropzoneOf(el).dispatchEvent(event);
+          expect(event.defaultPrevented, type).to.equal(true);
+        }
+
         await el.updateComplete;
-        selectNative(el, [second]);
+        expect(dropzoneOf(el).classList.contains('dragging')).to.equal(false);
+      });
+
+      it('exposes one frozen selection snapshot from files and value', async () => {
+        const form = await fixture<HTMLFormElement>(html`<form></form>`);
+        const el = document.createElement('wa-pcs-file-input') as WaPcsFileInput;
+        el.required = true;
+        el.accept = '.pdf';
+        el.name = 'docs';
+        form.append(el);
+        await el.updateComplete;
+        const selected = makeFile('doc.pdf', 'application/pdf');
+        selectNative(el, [selected]);
         await el.updateComplete;
 
-        expect(el.files).to.deep.equal([second]);
-        expect(el.shadowRoot!.querySelector('[part~="summary"]')!.textContent).to.include('second.txt');
+        const snapshot = el.files;
+        expect(Object.isFrozen(snapshot)).to.equal(true);
+        expect(el.value).to.equal(snapshot);
+        expect(el.files).to.equal(snapshot);
+        expect(() => (snapshot as File[]).push(makeFile('injected.png', 'image/png'))).to.throw(TypeError);
+        expect(el.files).to.deep.equal([selected]);
+        expect(el.validity.valid).to.equal(true);
+        expect(new FormData(form).getAll('docs').map(entry => (entry as File).name)).to.deep.equal(['doc.pdf']);
+
+        el.clear();
+        await el.updateComplete;
+        expect(el.files).to.have.lengthOf(0);
+        expect(Object.isFrozen(el.files)).to.equal(true);
+        expect(el.value).to.equal(el.files);
+      });
+
+      it('rebuilds form submission when name changes and truncates when multiple is removed', async () => {
+        const form = await fixture<HTMLFormElement>(html`<form></form>`);
+        const el = document.createElement('wa-pcs-file-input') as WaPcsFileInput;
+        el.name = 'docs';
+        el.multiple = true;
+        form.append(el);
+        await el.updateComplete;
+        selectNative(el, [makeFile('a.txt'), makeFile('b.txt')]);
+        await el.updateComplete;
+
+        let data = new FormData(form);
+        expect(data.getAll('docs').map(entry => (entry as File).name)).to.deep.equal(['a.txt', 'b.txt']);
+
+        el.name = 'renamed';
+        await el.updateComplete;
+        data = new FormData(form);
+        expect(data.getAll('docs')).to.have.lengthOf(0);
+        expect(data.getAll('renamed').map(entry => (entry as File).name)).to.deep.equal(['a.txt', 'b.txt']);
+
+        el.multiple = false;
+        await el.updateComplete;
+        expect(el.files.map(file => file.name)).to.deep.equal(['a.txt']);
+        data = new FormData(form);
+        expect(data.getAll('renamed').map(entry => (entry as File).name)).to.deep.equal(['a.txt']);
+
+        el.removeAttribute('name');
+        await el.updateComplete;
+        expect(new FormData(form).has('renamed')).to.equal(false);
+      });
+
+      it('hands raw files to a selection handler and stays empty and silent', async () => {
+        const el = await fixture<WaPcsFileInput>(html`<wa-pcs-file-input accept="image/*"></wa-pcs-file-input>`);
+        const received: string[][] = [];
+        el.selectionHandler = files => received.push(files.map(file => file.name));
+        let events = 0;
+        for (const type of ['input', 'change', 'wa-pcs-file-reject']) {
+          el.addEventListener(type, () => events++);
+        }
+
+        selectNative(el, [makeFile('a.txt')]);
+        dropFiles(el, [makeFile('b.png', 'image/png'), makeFile('c.png', 'image/png')]);
+        await el.updateComplete;
+
+        expect(received).to.deep.equal([['a.txt'], ['b.png', 'c.png']]);
+        expect(el.files).to.have.lengthOf(0);
+        expect(events).to.equal(0);
+      });
+
+      it('commits the selection and form data before a reject listener runs', async () => {
+        const form = await fixture<HTMLFormElement>(html`
+          <form>
+            <wa-pcs-file-input name="docs" required multiple accept="image/*"></wa-pcs-file-input>
+          </form>
+        `);
+        const el = form.querySelector<WaPcsFileInput>('wa-pcs-file-input')!;
+        await el.updateComplete;
+        selectNative(el, [makeFile('old.png', 'image/png')]);
+        const names = () => new FormData(form).getAll('docs').map(entry => (entry as File).name);
+        let seen: unknown;
+        el.addEventListener(
+          'wa-pcs-file-reject',
+          () => (seen = { files: el.files.map(file => file.name), form: names(), valid: el.validity.valid }),
+          { once: true },
+        );
+        dropFiles(el, [makeFile('no.txt'), makeFile('new.png', 'image/png')]);
+        expect(seen).to.deep.equal({ files: ['new.png'], form: ['new.png'], valid: true });
+
+        // A listener that clears the selection wins, and the cleared selection is not announced as a user change.
+        let changes = 0;
+        el.addEventListener('change', () => changes++);
+        el.addEventListener('wa-pcs-file-reject', () => el.clear(), { once: true });
+        dropFiles(el, [makeFile('no.txt'), makeFile('gone.png', 'image/png')]);
+        expect(el.files).to.have.lengthOf(0);
+        expect(names()).to.deep.equal([]);
+        expect(changes).to.equal(0);
       });
 
       it('accepts dropped files with the same validation and emits input then change', async () => {
@@ -224,24 +313,9 @@ describe('<wa-pcs-file-input>', () => {
         expect(error.hidden).to.equal(false);
         expect(error.textContent).to.include('not allowed');
         expect(error.textContent).to.include('too large');
-        expect(el.shadowRoot!.querySelector('[role="status"]')!.textContent).to.include('too large');
-      });
-
-      it('accepts valid files in a partially valid batch and still reports the rejected ones', async () => {
-        const el = await fixture<WaPcsFileInput>(
-          html`<wa-pcs-file-input multiple accept="image/*"></wa-pcs-file-input>`,
+        expect([...document.querySelectorAll('[role="log"]')].map(log => log.textContent).join()).to.include(
+          'too large',
         );
-        const rejectedPromise = oneEvent(el, 'wa-pcs-file-reject');
-        const png = makeFile('ok.png', 'image/png');
-        const text = makeFile('no.txt', 'text/plain');
-
-        dropFiles(el, [text, png]);
-        const rejected = await rejectedPromise;
-
-        expect(el.files).to.deep.equal([png]);
-        expect(rejected.detail.rejected.map((entry: { file: File }) => entry.file.name)).to.deep.equal(['no.txt']);
-        await el.updateComplete;
-        expect(el.shadowRoot!.querySelector<HTMLElement>('[part~="error"]')!.hidden).to.equal(false);
       });
 
       it('replaces the selection when a later valid file is selected and clears the rejection note', async () => {
@@ -285,7 +359,7 @@ describe('<wa-pcs-file-input>', () => {
 
         selectNative(el, [makeFile('a.txt')]);
         await el.updateComplete;
-        const clear = el.shadowRoot!.querySelector<HTMLButtonElement>('[part~="clear-button"]')!;
+        const clear = el.shadowRoot!.querySelector<WaButton>('[part~="clear-button"]')!;
         expect(clear).to.exist;
 
         const order: string[] = [];
@@ -294,12 +368,12 @@ describe('<wa-pcs-file-input>', () => {
         el.addEventListener('change', () => order.push('change'));
 
         clear.click();
-        await oneEvent(el, 'change');
         await el.updateComplete;
 
         expect(el.files).to.have.lengthOf(0);
         expect(order).to.deep.equal(['wa-clear:undefined', 'input', 'change']);
         expect(el.shadowRoot!.querySelector('[part~="clear-button"]')).to.equal(null);
+        expect(el.shadowRoot!.activeElement).to.equal(el.shadowRoot!.querySelector('[part~="button"]'));
       });
 
       it('clear() is silent and form reset clears silently', async () => {
@@ -364,18 +438,46 @@ describe('<wa-pcs-file-input>', () => {
         expect(data.getAll('docs')).to.have.lengthOf(0);
       });
 
-      it('is invalid when required and empty, with a localized message', async () => {
+      it('shows the localized required error only after interaction', async () => {
         const el = await fixture<WaPcsFileInput>(
           html`<wa-pcs-file-input required lang="bg" label="Документи"></wa-pcs-file-input>`,
         );
+        const error = el.shadowRoot!.querySelector<HTMLElement>('[part~="error"]')!;
 
         expect(el.validity.valueMissing).to.equal(true);
         expect(el.validationMessage).to.equal('Моля, изберете опция.');
+        expect(error.hidden).to.equal(true);
+
+        el.reportValidity();
+        await el.updateComplete;
+        expect(error.hidden).to.equal(false);
+        expect(error.textContent).to.include('Моля, изберете опция.');
 
         selectNative(el, [makeFile('a.txt')]);
         await el.updateComplete;
-
         expect(el.validity.valid).to.equal(true);
+        expect(error.hidden).to.equal(true);
+      });
+
+      it('shows a custom error from setCustomValidity()', async () => {
+        const el = await fixture<WaPcsFileInput>(html`<wa-pcs-file-input label="Docs"></wa-pcs-file-input>`);
+        el.setCustomValidity('Scan failed.');
+        el.reportValidity();
+        await el.updateComplete;
+
+        expect(el.shadowRoot!.querySelector('[part~="error"]')!.textContent).to.include('Scan failed.');
+      });
+
+      it('restores files from the form state', async () => {
+        const el = await fixture<WaPcsFileInput>(html`<wa-pcs-file-input name="docs" multiple></wa-pcs-file-input>`);
+        const state = new FormData();
+        state.append('docs', makeFile('a.txt'));
+        state.append('docs', makeFile('b.txt'));
+        el.formStateRestoreCallback(state);
+        expect(el.files.map(file => file.name)).to.deep.equal(['a.txt', 'b.txt']);
+
+        el.formStateRestoreCallback(makeFile('c.txt'));
+        expect(el.files.map(file => file.name)).to.deep.equal(['c.txt']);
       });
 
       it('ignores picker and drop input while disabled', async () => {
@@ -389,18 +491,30 @@ describe('<wa-pcs-file-input>', () => {
 
         expect(el.files).to.have.lengthOf(0);
         expect(events).to.equal(0);
-        expect(el.shadowRoot!.querySelector<HTMLButtonElement>('[part~="button"]')!.disabled).to.equal(true);
+        expect(el.shadowRoot!.querySelector<WaButton>('[part~="button"]')!.disabled).to.equal(true);
       });
 
       it('supports keyboard focus on the browse button and programmatic focus()/blur()', async () => {
         const el = await fixture<WaPcsFileInput>(html`<wa-pcs-file-input label="Docs"></wa-pcs-file-input>`);
-        const button = el.shadowRoot!.querySelector<HTMLButtonElement>('[part~="button"]')!;
+        const button = el.shadowRoot!.querySelector<WaButton>('[part~="button"]')!;
 
         el.focus();
         expect(el.shadowRoot!.activeElement).to.equal(button);
 
         el.blur();
         expect(el.shadowRoot!.activeElement).to.be.null;
+      });
+
+      it('restores a file that belongs to another window', async () => {
+        const el = await fixture<WaPcsFileInput>(html`<wa-pcs-file-input name="doc"></wa-pcs-file-input>`);
+        const frame = document.createElement('iframe');
+        document.body.append(frame);
+        const foreign = new (frame.contentWindow as unknown as typeof globalThis).File(['x'], 'frame.txt');
+        el.formStateRestoreCallback(foreign);
+        frame.remove();
+        expect(el.files.map(file => file.name)).to.deep.equal(['frame.txt']);
+        el.formStateRestoreCallback('text');
+        expect(el.files).to.have.lengthOf(0);
       });
 
       it('applies labels overrides from the attribute and ignores invalid JSON', async () => {
@@ -422,15 +536,55 @@ describe('<wa-pcs-file-input>', () => {
         expect(el.labels).to.deep.equal({ chooseFiles: 'Pick' });
       });
 
-      it('renders the default dropzone slot content when a custom dropzone is slotted', async () => {
+      it('opens the picker from custom dropzone content but not from nested interactive controls', async () => {
         const el = await fixture<WaPcsFileInput>(
           html`<wa-pcs-file-input label="Docs">
-            <span slot="dropzone" class="custom-drop">Custom drop zone</span>
+            <span slot="dropzone" class="custom-drop">
+              Custom drop zone <button type="button" class="custom-action">Info</button>
+              <wa-button type="button" class="wa-action">Info</wa-button>
+              <span data-no-pick><button type="button" class="no-pick-child">Info</button></span>
+            </span>
           </wa-pcs-file-input>`,
         );
-        const custom = el.querySelector('.custom-drop')!;
+        await el.updateComplete;
+        const native = el.shadowRoot!.querySelector<HTMLInputElement>('input[type="file"]')!;
+        let picks = 0;
+        native.click = () => picks++;
 
-        expect(custom.assignedSlot).to.not.equal(null);
+        el.querySelector<HTMLButtonElement>('.custom-action')!.click();
+        expect(picks).to.equal(0);
+        el.querySelector<HTMLElement>('.wa-action')!.click();
+        expect(picks).to.equal(0);
+        el.querySelector<HTMLButtonElement>('.no-pick-child')!.click();
+        expect(picks).to.equal(0);
+        el.querySelector<HTMLElement>('.custom-drop')!.click();
+        expect(picks).to.equal(1);
+      });
+
+      it('opens the picker from the default dropzone inside a wrapping uploader', async () => {
+        const wrapper = await fixture<HTMLElement>(html`
+          <wa-pcs-file-upload>
+            <wa-pcs-file-input label="Docs"></wa-pcs-file-input>
+          </wa-pcs-file-upload>
+        `);
+        const el = wrapper.querySelector('wa-pcs-file-input') as WaPcsFileInput;
+        await el.updateComplete;
+        const native = el.shadowRoot!.querySelector<HTMLInputElement>('input[type="file"]')!;
+        let picks = 0;
+        native.click = () => picks++;
+
+        el.shadowRoot!.querySelector<HTMLElement>('.drop-text')!.click();
+        expect(picks).to.equal(1);
+        dropzoneOf(el).click();
+        expect(picks).to.equal(2);
+      });
+
+      it('names the clear button through its icon', async () => {
+        const el = await fixture<WaPcsFileInput>(html`<wa-pcs-file-input label="Docs" with-clear></wa-pcs-file-input>`);
+        selectNative(el, [makeFile('a.txt')]);
+        await el.updateComplete;
+        const clear = el.shadowRoot!.querySelector('[part~="clear-button"]')!;
+        expect(clear.querySelector('wa-icon')!.label).to.equal('Clear entry');
       });
     });
   }

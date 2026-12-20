@@ -1,6 +1,6 @@
 // Standalone Playwright SSR hydration check for all PerunCS component fixtures.
-import { createServer } from 'node:http';
 import { existsSync, readFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -98,7 +98,9 @@ async function waitForHydration(page, tag, label) {
       }),
     );
   }, tag);
-  await page.waitForFunction(() => !document.querySelector('[defer-hydration]'), null, { timeout: 10000 }).catch(() => {});
+  await page
+    .waitForFunction(() => !document.querySelector('[defer-hydration]'), null, { timeout: 10000 })
+    .catch(() => {});
   void label;
 }
 
@@ -121,6 +123,22 @@ export async function checkHydration(options = {}) {
   const stamp = `?hydration=${Date.now()}-${Math.random()}`;
   await import(`${pathToFileURL(path.join(distDir, 'ssr/all.js')).href}${stamp}`);
   const { renderString } = await import(`${pathToFileURL(path.join(distDir, 'ssr/render-string.js')).href}${stamp}`);
+
+  try {
+    const [bg, en] = await Promise.all([
+      Promise.resolve().then(() => renderString('<wa-pcs-file-input lang="bg-BG" label="A"></wa-pcs-file-input>')),
+      Promise.resolve().then(() =>
+        renderString(
+          `<wa-pcs-file-input lang="en" label="B" labels='{"chooseFiles":"Custom text"}'></wa-pcs-file-input>`,
+        ),
+      ),
+    ]);
+    if (!bg.includes('Изберете файлове')) errors.push('SSR localization: Bulgarian render did not use its locale');
+    if (!en.includes('Custom text')) errors.push('SSR localization: English render did not apply labels');
+    if (en.includes('Изберете файлове')) errors.push('SSR localization: locale text leaked into another render');
+  } catch (error) {
+    errors.push(`SSR localization concurrency check failed: ${error.message}`);
+  }
 
   const pagesBySlug = new Map();
   let server;
@@ -147,7 +165,9 @@ export async function checkHydration(options = {}) {
         continue;
       }
       if (!rendered.includes(`<${tag}`)) errors.push(`${slug}: SSR output lost <${tag}>`);
-      pagesBySlug.set(slug, `<!doctype html>
+      pagesBySlug.set(
+        slug,
+        `<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
@@ -157,7 +177,8 @@ export async function checkHydration(options = {}) {
 <body>
 ${rendered}
 </body>
-</html>`);
+</html>`,
+      );
     }
 
     if (pagesBySlug.size > 0) {
@@ -184,7 +205,9 @@ ${rendered}
               if (msg.type() === 'error') fixtureErrors.push(`console.error: ${msg.text()}`);
             });
             page.on('pageerror', error => fixtureErrors.push(`pageerror: ${error.message}`));
-            page.on('requestfailed', request => fixtureErrors.push(`requestfailed: ${request.url()} ${request.failure()?.errorText ?? ''}`));
+            page.on('requestfailed', request =>
+              fixtureErrors.push(`requestfailed: ${request.url()} ${request.failure()?.errorText ?? ''}`),
+            );
             page.on('response', response => {
               if (response.status() >= 400) fixtureErrors.push(`HTTP ${response.status()}: ${response.url()}`);
             });
@@ -206,10 +229,15 @@ ${rendered}
                   await page.goto(url, { waitUntil: 'load', timeout: timeoutMs });
                 }
                 await waitForHydration(page, `wa-${slug}`, `${slug} ${stage}`);
-                await withTimeout(Promise.resolve().then(() => verifyModule.verify(page, { stage })), timeoutMs, `${slug} verify ${stage}`);
+                await withTimeout(
+                  Promise.resolve().then(() => verifyModule.verify(page, { stage })),
+                  timeoutMs,
+                  `${slug} verify ${stage}`,
+                );
                 await page.waitForTimeout(50);
                 const hydrationErrors = await page.evaluate(() => window.__pcsHydrationErrors ?? []);
-                for (const target of hydrationErrors) fixtureErrors.push(`lit-hydration-error on <${target}> during ${stage}`);
+                for (const target of hydrationErrors)
+                  fixtureErrors.push(`lit-hydration-error on <${target}> during ${stage}`);
                 await page.evaluate(() => {
                   window.__pcsHydrationErrors = [];
                 });
@@ -237,13 +265,23 @@ ${rendered}
 }
 
 function parseArgs(argv) {
-  const args = { repoRoot: defaultRepoRoot(), packageDir: null, fixturesDir: null, browsers: ['chromium'], json: false };
+  const args = {
+    repoRoot: defaultRepoRoot(),
+    packageDir: null,
+    fixturesDir: null,
+    browsers: ['chromium'],
+    json: false,
+  };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === '--repo-root') args.repoRoot = path.resolve(argv[++i] ?? '');
     else if (arg === '--package-dir') args.packageDir = path.resolve(argv[++i] ?? '');
     else if (arg === '--fixtures-dir') args.fixturesDir = path.resolve(argv[++i] ?? '');
-    else if (arg === '--browsers') args.browsers = String(argv[++i] ?? '').split(',').map(name => name.trim()).filter(Boolean);
+    else if (arg === '--browsers')
+      args.browsers = String(argv[++i] ?? '')
+        .split(',')
+        .map(name => name.trim())
+        .filter(Boolean);
     else if (arg === '--all-browsers') args.browsers = ['chromium', 'firefox', 'webkit'];
     else if (arg === '--json') args.json = true;
     else if (arg === '--help' || arg === '-h') args.help = true;

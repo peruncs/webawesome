@@ -67,7 +67,6 @@ export type PcsDatePart = 'year' | 'month' | 'day';
 export type PcsCalendarView = 'days' | 'months' | 'years';
 
 export interface PcsCursorOptions {
-  firstDay?: number;
   rtl?: boolean;
   shift?: boolean;
 }
@@ -76,9 +75,7 @@ export interface PcsDayMarkOptions {
   from?: string;
   to?: string;
   range?: boolean;
-  single?: string;
   today?: string;
-  cursor?: string;
 }
 
 export interface PcsDayMarks {
@@ -87,7 +84,6 @@ export interface PcsDayMarks {
   rangeStart: boolean;
   rangeEnd: boolean;
   today: boolean;
-  current: boolean;
 }
 
 export interface PcsWeekdayName {
@@ -164,13 +160,17 @@ export const formatTime = (h: number, mi: number): string => `${pad(h)}:${pad(mi
 
 /** Parses `yyyy-MM-dd` optionally followed by `T` or a space and `HH:mm[:ss]`; null when invalid. */
 export function parseDateTime(text: string | null | undefined): { date: string; time: string | null } | null {
-  const match = /^(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}:\d{2})(?::\d{2}(?:\.\d+)?)?)?$/.exec((text ?? '').trim());
+  const match = /^(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}:\d{2})(?::(\d{2})(?:\.\d+)?)?)?$/.exec((text ?? '').trim());
 
   if (!match || !isIso(match[1])) {
     return null;
   }
 
   if (match[2] && !parseTime(match[2])) {
+    return null;
+  }
+
+  if (match[3] && Number(match[3]) > 59) {
     return null;
   }
 
@@ -183,19 +183,26 @@ const utcOf = (iso: string): number => {
   return parsed ? Date.UTC(parsed.y, parsed.m, parsed.d) : NaN;
 };
 
+/** The calendar ends where `parseIso()` does, at the years 1000 and 9999. A day beyond that is `''`, like no day. */
+const supported = (iso: string): string => (isIso(iso) ? iso : '');
+
 const isoOfUtc = (ms: number): string => {
   const dt = new Date(ms);
 
-  return toIso(dt.getUTCFullYear(), dt.getUTCMonth(), dt.getUTCDate());
+  return supported(toIso(dt.getUTCFullYear(), dt.getUTCMonth(), dt.getUTCDate()));
 };
 
+/** Adds days. Returns `''` for an invalid day, and for a result outside the supported years. */
 export const addDays = (iso: string, n: number): string => {
   const utc = utcOf(iso);
 
   return Number.isNaN(utc) ? '' : isoOfUtc(utc + n * 86_400_000);
 };
 
-/** Adds calendar months, clamping the day to the target month's length (Jan 31 + 1 -> Feb 28/29). */
+/**
+ * Adds calendar months, clamping the day to the target month's length (Jan 31 + 1 -> Feb 28/29). Returns `''` like
+ * `addDays()`.
+ */
 export function addMonths(iso: string, n: number): string {
   const parsed = parseIso(iso);
 
@@ -208,7 +215,7 @@ export function addMonths(iso: string, n: number): string {
   const year = Math.floor(index / 12);
   const month = index - year * 12;
 
-  return toIso(year, month, Math.min(d, daysInMonth(year, month)));
+  return supported(toIso(year, month, Math.min(d, daysInMonth(year, month))));
 }
 
 /** Weekday of an ISO date, 0 = Sunday. */
@@ -235,7 +242,7 @@ export const clamp = (iso: string, min = '', max = ''): string =>
 /**
  * The six-week grid for a month, so the picker keeps a constant height.
  *
- * @returns 42 cells, `firstDay` (0 = Sunday) first
+ * @returns 42 cells, `firstDay` (0 = Sunday) first. Cells outside the supported years have no `iso`.
  */
 export function monthGrid(iso: string, firstDay: number): PcsMonthCell[] {
   const parsed = parseIso(iso);
@@ -246,10 +253,10 @@ export function monthGrid(iso: string, firstDay: number): PcsMonthCell[] {
 
   const { y, m } = parsed;
   const first = toIso(y, m, 1);
-  const start = addDays(first, -((weekday(first) - firstDay + 7) % 7));
+  const before = (weekday(first) - firstDay + 7) % 7;
 
   return Array.from({ length: 42 }, (_, i) => {
-    const cell = addDays(start, i);
+    const cell = addDays(first, i - before);
     const cellParsed = parseIso(cell);
 
     return {
@@ -258,6 +265,13 @@ export function monthGrid(iso: string, firstDay: number): PcsMonthCell[] {
       inMonth: cellParsed ? cellParsed.y === y && cellParsed.m === m : false,
     };
   });
+}
+
+/** The seven days of the week around a day, `firstDay` (0 = Sunday) first. Days outside the supported years are `''`. */
+export function weekOf(iso: string, firstDay: number): string[] {
+  const column = (weekday(iso) - firstDay + 7) % 7;
+
+  return Array.from({ length: 7 }, (_, i) => addDays(iso, i - column));
 }
 
 /** First year of the ten-year block shown by the years view (e.g. 2026 -> 2020). */
@@ -275,12 +289,47 @@ export function nextRange({ from, to }: PcsDateRange, iso: string): PcsDateRange
 export const isBetween = (iso: string, from: string, to: string): boolean =>
   Boolean(from && to) && iso > from && iso < to;
 
-/** Splits an ISO interval `from/to`; null unless both ends are valid and ordered. */
+/** Splits an interval `from/to`, ignoring times; null unless both ends are valid and ordered. */
 export function parseInterval(text: string | null | undefined): [string, string] | null {
-  const [from, to, ...rest] = (text ?? '').split('/');
+  const [from, to, ...rest] = (text ?? '').split('/').map(end => parseDateTime(end)?.date);
 
-  return rest.length === 0 && isIso(from) && isIso(to) && from <= to ? [from, to] : null;
+  return rest.length === 0 && from && to && from <= to ? [from, to] : null;
 }
+
+/** Reads the `value` of a date element: an interval in range mode, otherwise one day with an optional time. */
+export function parseSelection(text: string | null | undefined, range: boolean): PcsTypedValue {
+  if (range) {
+    const [from, to] = parseInterval(text) ?? ['', ''];
+
+    return { from, to, time: null };
+  }
+
+  const parsed = parseDateTime(text);
+
+  return { from: parsed?.date ?? '', to: '', time: parsed?.time ?? null };
+}
+
+/** The `value` of a date element without its time: `from/to` in range mode, otherwise the day. */
+export const formatSelection = ({ from, to }: PcsDateRange, range: boolean): string =>
+  range ? (from && to ? `${from}/${to}` : '') : from;
+
+/** Which days an element offers. Empty bounds are open. */
+export interface PcsDayLimits {
+  min: string;
+  max: string;
+  isDateDisabled?: (isoDay: string) => boolean;
+}
+
+/** True for a day that cannot be chosen, and for `''`, which is no day. */
+export const isUnavailable = (iso: string, { min, max, isDateDisabled }: PcsDayLimits): boolean =>
+  Boolean(!iso || (min && iso < min) || (max && iso > max) || isDateDisabled?.(iso));
+
+/** The current day in the user's own time zone. */
+export const todayIso = (): string => {
+  const now = new Date();
+
+  return toIso(now.getFullYear(), now.getMonth(), now.getDate());
+};
 
 /** Ready-made inclusive ranges relative to `today`, for quick-pick buttons. */
 export function rangePresets(today: string): PcsRangePreset[] {
@@ -291,22 +340,17 @@ export function rangePresets(today: string): PcsRangePreset[] {
   }
 
   const { y, m } = parsed;
-  const previous = addMonths(toIso(y, m, 1), -1);
-  const previousParsed = parseIso(previous);
-
-  if (!previousParsed) {
-    return [];
-  }
-
-  const { y: py, m: pm } = previousParsed;
+  const monthStart = toIso(y, m, 1);
+  const monthEnd = (start: string): string => addDays(addMonths(start, 1), -1);
+  const previousStart = addMonths(monthStart, -1);
 
   return [
     { id: 'today', from: today, to: today },
     { id: 'yesterday', from: addDays(today, -1), to: addDays(today, -1) },
     { id: 'last7', from: addDays(today, -6), to: today },
     { id: 'last30', from: addDays(today, -29), to: today },
-    { id: 'thisMonth', from: toIso(y, m, 1), to: toIso(y, m, daysInMonth(y, m)) },
-    { id: 'lastMonth', from: toIso(py, pm, 1), to: toIso(py, pm, daysInMonth(py, pm)) },
+    { id: 'thisMonth', from: monthStart, to: monthEnd(monthStart) },
+    { id: 'lastMonth', from: previousStart, to: monthEnd(previousStart) },
     { id: 'next7', from: today, to: addDays(today, 6) },
     { id: 'next30', from: today, to: addDays(today, 29) },
   ];
@@ -314,10 +358,64 @@ export function rangePresets(today: string): PcsRangePreset[] {
 
 // ---- locale helpers -------------------------------------------------------------------------
 
+/** The first wanted locale that is well formed, or English. */
+export function resolveLocale(...wanted: string[]): string {
+  for (const locale of wanted.filter(Boolean)) {
+    try {
+      return new Intl.Locale(locale).toString();
+    } catch {
+      // Try the next one.
+    }
+  }
+
+  return 'en';
+}
+
 const latin = (locale: string): Intl.Locale => new Intl.Locale(locale, { numberingSystem: 'latn' });
 
-const dateTimeFormat = (locale: string | Intl.Locale, options: Intl.DateTimeFormatOptions): Intl.DateTimeFormat =>
-  new Intl.DateTimeFormat(locale as unknown as string, options);
+/** Normalizes a date bound (`min`/`max`) to a valid ISO day, or `''` for missing or malformed values. */
+export function normalizeDateBound(value: unknown): string {
+  return normalizeDateTimeBound(value).slice(0, 10);
+}
+
+/**
+ * Normalizes a date or date-time bound to `yyyy-MM-dd` or `yyyy-MM-ddTHH:mm`, or `''` for missing or malformed
+ * values. Bounds with a time keep their time for date-time validation.
+ */
+export function normalizeDateTimeBound(value: unknown): string {
+  if (typeof value !== 'string') {
+    return '';
+  }
+
+  const parsed = parseDateTime(value.trim());
+
+  if (!parsed) {
+    return '';
+  }
+
+  return parsed.time ? `${parsed.date}T${parsed.time}` : parsed.date;
+}
+
+const formatterCache = new Map<string, Intl.DateTimeFormat>();
+
+/** Returns a cached `Intl.DateTimeFormat` for the locale and options. */
+export function getDateTimeFormat(
+  locale: string | Intl.Locale,
+  options: Intl.DateTimeFormatOptions,
+): Intl.DateTimeFormat {
+  const key = `${String(locale)}|${JSON.stringify(options)}`;
+  let formatter = formatterCache.get(key);
+
+  if (!formatter) {
+    if (formatterCache.size >= 250) {
+      formatterCache.clear();
+    }
+    formatter = new Intl.DateTimeFormat(locale as unknown as string, options);
+    formatterCache.set(key, formatter);
+  }
+
+  return formatter;
+}
 
 /** First day of the week for a locale, 0 = Sunday (Monday when the runtime cannot tell). */
 export function firstDayOf(locale: string): number {
@@ -334,7 +432,7 @@ export function firstDayOf(locale: string): number {
 // The value contract is Gregorian (ISO), so a locale whose default calendar is not (Thai Buddhist, Persian, Hijri)
 // must still show and read the Gregorian date. Otherwise the field shows 2569 for 2026 and typing it back reads 2569.
 const numericDate = (locale: string): Intl.DateTimeFormat =>
-  dateTimeFormat(latin(locale), {
+  getDateTimeFormat(latin(locale), {
     year: 'numeric',
     month: '2-digit',
     day: '2-digit',
@@ -451,21 +549,29 @@ export function parseTyped(
 }
 
 const monthFormat = (locale: string, style: 'long' | 'short' | 'narrow'): Intl.DateTimeFormat =>
-  dateTimeFormat(locale, { month: style, timeZone: 'UTC', calendar: 'gregory' });
+  getDateTimeFormat(locale, { month: style, timeZone: 'UTC', calendar: 'gregory' });
 
 export const monthName = (locale: string, month: number, style: 'long' | 'short' | 'narrow' = 'long'): string =>
   monthFormat(locale, style).format(Date.UTC(2001, month, 1));
 
 /** Weekday headers starting at `firstDay`, as {short, long}. */
 export function weekdayNames(locale: string, firstDay: number): PcsWeekdayName[] {
-  const short = dateTimeFormat(locale, { weekday: 'short', timeZone: 'UTC' });
-  const long = dateTimeFormat(locale, { weekday: 'long', timeZone: 'UTC' });
-
-  return Array.from({ length: 7 }, (_, i) => {
+  const short = getDateTimeFormat(locale, { weekday: 'short', timeZone: 'UTC' });
+  const narrow = getDateTimeFormat(locale, { weekday: 'narrow', timeZone: 'UTC' });
+  const long = getDateTimeFormat(locale, { weekday: 'long', timeZone: 'UTC' });
+  const names = Array.from({ length: 7 }, (_, i) => {
     const day = Date.UTC(2001, 0, 7 + ((firstDay + i) % 7)); // 2001-01-07 was a Sunday
 
-    return { short: short.format(day), long: long.format(day) };
+    return { short: short.format(day), narrow: narrow.format(day), long: long.format(day) };
   });
+  // Long short-form names (for example Arabic) overflow the 7-column header. Use narrow names only when they
+  // shorten every label and stay distinct; other locales keep short names and the CSS header clamps them.
+  const useNarrow = names.every(name => name.short.length > 4) && new Set(names.map(name => name.narrow)).size === 7;
+
+  return names.map(({ short: shortLabel, narrow: narrowLabel, long: longLabel }) => ({
+    short: useNarrow ? narrowLabel : shortLabel,
+    long: longLabel,
+  }));
 }
 
 /** Long accessible date label, e.g. "Saturday, October 10, 2026". */
@@ -474,14 +580,18 @@ export const longDate = (iso: string, locale: string): string => {
 
   return Number.isNaN(utc)
     ? ''
-    : dateTimeFormat(locale, { dateStyle: 'full', timeZone: 'UTC', calendar: 'gregory' }).format(utc);
+    : getDateTimeFormat(locale, { dateStyle: 'full', timeZone: 'UTC', calendar: 'gregory' }).format(utc);
 };
+
+/** Accessible text of a selection: the long date, or both ends of a range. */
+export const longSelection = ({ from, to }: PcsDateRange, locale: string): string =>
+  to ? `${longDate(from, locale)} – ${longDate(to, locale)}` : longDate(from, locale);
 
 // ---- clock (12/24 hour) ---------------------------------------------------------------------
 
 /** True when the locale shows a 12-hour clock with a day period (AM/PM). */
 export const usesHour12 = (locale: string): boolean => {
-  const resolved = dateTimeFormat(locale, {
+  const resolved = getDateTimeFormat(locale, {
     hour: 'numeric',
   }).resolvedOptions() as Intl.ResolvedDateTimeFormatOptions & {
     hourCycle?: string;
@@ -493,7 +603,7 @@ export const usesHour12 = (locale: string): boolean => {
 
 /** Localized day-period labels, e.g. {am: 'AM', pm: 'PM'}. */
 export function dayPeriods(locale: string): { am: string; pm: string } {
-  const format = dateTimeFormat(locale, { hour: 'numeric', hour12: true, timeZone: 'UTC' });
+  const format = getDateTimeFormat(locale, { hour: 'numeric', hour12: true, timeZone: 'UTC' });
   const label = (hour: number, fallback: string): string =>
     format.formatToParts(Date.UTC(2001, 0, 1, hour)).find(part => part.type === 'dayPeriod')?.value ?? fallback;
 
@@ -558,15 +668,27 @@ export function parseClock(text: string | null | undefined, locale: string): str
 
 // ---- keyboard movement and day state (pure, so they are unit-tested without a DOM) -----------
 
+/** Months that a key moves the cursor in the views that show months or years, four cells to a row. */
+const MONTHS_PER_KEY: Readonly<Record<string, number>> = {
+  ArrowLeft: -1,
+  ArrowRight: 1,
+  ArrowUp: -4,
+  ArrowDown: 4,
+  PageUp: -12,
+  PageDown: 12,
+};
+const DAYS_PER_KEY: Readonly<Record<string, number>> = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 };
+
 /**
- * Where the keyboard cursor goes for a key press in the calendar, or null when the key does nothing.
- * `view` is 'days', 'months' or 'years'; `rtl` swaps left/right; `shift` makes Page keys jump a year.
+ * Where the keyboard cursor goes for a key press in the calendar. Null when the key does nothing here, and `''` when it
+ * leaves the supported years. `Home` and `End` in the days view depend on the days that can be chosen, see `weekOf()`.
+ * `rtl` swaps left and right; `shift` makes the Page keys jump a year in the days view.
  */
 export function nextCursor(
   view: PcsCalendarView,
   key: string,
   cursor: string,
-  { firstDay = 0, rtl = false, shift = false }: PcsCursorOptions = {},
+  { rtl = false, shift = false }: PcsCursorOptions = {},
 ): string | null {
   const parsed = parseIso(cursor);
 
@@ -574,76 +696,31 @@ export function nextCursor(
     return null;
   }
 
-  const sign = rtl ? -1 : 1;
-  const { y } = parsed;
-  const weekStart = (): number => (weekday(cursor) - firstDay + 7) % 7;
+  const sign = rtl && (key === 'ArrowLeft' || key === 'ArrowRight') ? -1 : 1;
 
   if (view === 'days') {
     switch (key) {
-      case 'ArrowLeft':
-        return addDays(cursor, -sign);
-      case 'ArrowRight':
-        return addDays(cursor, sign);
-      case 'ArrowUp':
-        return addDays(cursor, -7);
-      case 'ArrowDown':
-        return addDays(cursor, 7);
       case 'PageUp':
         return addMonths(cursor, shift ? -12 : -1);
       case 'PageDown':
         return addMonths(cursor, shift ? 12 : 1);
-      case 'Home':
-        return addDays(cursor, -weekStart());
-      case 'End':
-        return addDays(cursor, 6 - weekStart());
       default:
-        return null;
+        return key in DAYS_PER_KEY ? addDays(cursor, DAYS_PER_KEY[key] * sign) : null;
     }
   }
 
-  if (view === 'months') {
-    switch (key) {
-      case 'ArrowLeft':
-        return addMonths(cursor, -sign);
-      case 'ArrowRight':
-        return addMonths(cursor, sign);
-      case 'ArrowUp':
-        return addMonths(cursor, -3);
-      case 'ArrowDown':
-        return addMonths(cursor, 3);
-      case 'PageUp':
-        return addMonths(cursor, -12);
-      case 'PageDown':
-        return addMonths(cursor, 12);
-      case 'Home':
-        return withMonth(cursor, y, 0);
-      case 'End':
-        return withMonth(cursor, y, 11);
-      default:
-        return null;
-    }
+  if (view === 'months' && (key === 'Home' || key === 'End')) {
+    return withMonth(cursor, parsed.y, key === 'Home' ? 0 : 11);
   }
 
-  if (view === 'years') {
-    switch (key) {
-      case 'ArrowLeft':
-        return addMonths(cursor, -12 * sign);
-      case 'ArrowRight':
-        return addMonths(cursor, 12 * sign);
-      case 'ArrowUp':
-        return addMonths(cursor, -36);
-      case 'ArrowDown':
-        return addMonths(cursor, 36);
-      case 'PageUp':
-        return addMonths(cursor, -120);
-      case 'PageDown':
-        return addMonths(cursor, 120);
-      default:
-        return null;
-    }
+  if (!(key in MONTHS_PER_KEY)) {
+    return null;
   }
 
-  return null;
+  // A page of the years view is a decade, so its keys move years and its Page keys ten of them.
+  const months = MONTHS_PER_KEY[key] * sign;
+
+  return addMonths(cursor, view === 'months' ? months : key.startsWith('Page') ? months * 10 : months * 12);
 }
 
 /**
@@ -652,7 +729,7 @@ export function nextCursor(
  */
 export function dayMarks(
   iso: string,
-  { from = '', to = '', range = false, single = '', today = '', cursor = '' }: PcsDayMarkOptions = {},
+  { from = '', to = '', range = false, today = '' }: PcsDayMarkOptions,
 ): PcsDayMarks {
   let start = from;
   let end = to;
@@ -662,12 +739,11 @@ export function dayMarks(
   }
 
   return {
-    selected: iso === start || iso === end || (!range && iso === single),
+    selected: iso === start || iso === end,
     inRange: range && isBetween(iso, start, end),
     rangeStart: range && iso === start && Boolean(end),
     rangeEnd: range && iso === end && Boolean(start),
     today: iso === today,
-    current: iso === cursor,
   };
 }
 
@@ -678,13 +754,4 @@ export function isoToUtcDate(iso: string): Date {
   const parsed = parseIso(iso);
 
   return parsed ? new Date(Date.UTC(parsed.y, parsed.m, parsed.d)) : new Date(NaN);
-}
-
-/** Reads a `wa-focus-day` detail date back to an ISO day using its UTC fields. */
-export function utcDateToIso(date: Date | null | undefined): string {
-  if (!(date instanceof Date) || Number.isNaN(date.getTime())) {
-    return '';
-  }
-
-  return toIso(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate());
 }

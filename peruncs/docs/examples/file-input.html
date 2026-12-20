@@ -1,0 +1,12 @@
+<form action="/upload" method="post" enctype="multipart/form-data">
+  <wa-pcs-file-input
+    name="docs"
+    label="Documents"
+    multiple
+    accept=".pdf,.txt,image/*"
+    max-files="5"
+    max-file-size="5242880"
+    with-clear
+  ></wa-pcs-file-input>
+  <button type="submit">Upload</button>
+</form>

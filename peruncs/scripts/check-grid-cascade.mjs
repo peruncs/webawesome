@@ -107,21 +107,21 @@ async function collectMetrics(page) {
 
     const shell = document.querySelector('.shell');
     const grid = document.querySelector('#grid');
-    const table = grid.querySelector('table.data-grid');
+    const table = grid.querySelector('table');
     const cell = document.querySelector('#grid-cell-name');
     const amountCell = document.querySelector('#grid-cell-amount');
-    const actionsCell = table.querySelector('td[data-col="actions"]');
+    const actionsCell = table.querySelector('td[data-row-actions]');
     const lastCell = table.querySelector('tbody tr:last-child td:nth-child(2)');
     const overrideCell = document.querySelector('#override-cell-name');
-    const overrideTable = document.querySelector('#override-grid table.data-grid');
-    const batchActions = grid.querySelector('.data-grid-batch-actions');
+    const overrideTable = document.querySelector('#override-grid table');
+    const batchActions = grid.querySelector('[data-grid-actions]');
     const cardsGrid = document.querySelector('#cards-grid');
-    const cardsTable = cardsGrid.querySelector('table.data-grid');
+    const cardsTable = cardsGrid.querySelector('table');
     const cardsRow = cardsTable.querySelector('tbody tr');
     const cardsCell = document.querySelector('#card-cell-name');
     const cardsHead = cardsTable.querySelector('thead');
     const cardsBody = cardsTable.querySelector('tbody');
-    const cardsSort = cardsGrid.querySelector('.data-grid-sort-select');
+    const cardsSort = cardsGrid.querySelector('[data-grid-sort]');
     const stack = document.querySelector('#stack');
     const gapS = document.querySelector('#gap-s');
     const gapXL = document.querySelector('#gap-xl');
@@ -163,7 +163,7 @@ async function collectMetrics(page) {
 
     return {
       grid: {
-        layout: table.dataset.layout,
+        layout: grid.layout,
         hostWidth: grid.getBoundingClientRect().width,
         hostClientWidth: grid.clientWidth,
         hostContainerType: cs(grid).containerType,
@@ -194,7 +194,7 @@ async function collectMetrics(page) {
         cellColor: cs(overrideCell).color,
       },
       cards: {
-        layout: cardsTable.dataset.layout,
+        layout: cardsGrid.layout,
         tableDisplay: cs(cardsTable).display,
         theadDisplay: cs(cardsHead).display,
         tbodyDisplay: cs(cardsBody).display,
@@ -248,7 +248,7 @@ async function collectMetrics(page) {
         tableBorderCollapse: cs(plainTable).borderCollapse,
         tableBorderTopStyle: cs(plainTable).borderTopStyle,
         tableBorderRadius: cs(plainTable).borderTopLeftRadius,
-        tableDataLayout: plainTable.dataset.layout ?? null,
+        tableRole: plainTable.getAttribute('role'),
         cellFontSize: cs(plainCell).fontSize,
         cellPaddingTop: cs(plainCell).paddingTop,
         cellPaddingLeft: cs(plainCell).paddingLeft,
@@ -368,7 +368,7 @@ function evaluateShell(shell, metrics) {
   check(nonGrid.buttonPartBlockSize > 10, `wa-button height ${nonGrid.buttonPartBlockSize}`);
 
   const plain = metrics.plain;
-  check(plain.tableDataLayout === null, `plain table data-layout ${plain.tableDataLayout}`);
+  check(plain.tableRole === null, `plain table role ${plain.tableRole}`);
   check(plain.tableBorderRadius === '0px', `plain table border radius ${plain.tableBorderRadius}`);
   check(plain.cellBeforeContent === 'none', `plain table cell ::before ${plain.cellBeforeContent}`);
   check(
@@ -423,9 +423,8 @@ async function checkShell(browser, baseUrl, shell) {
     );
     await page.waitForFunction(
       () => {
-        const table = document.querySelector('#grid table.data-grid');
-        const cards = document.querySelector('#cards-grid table.data-grid');
-        return table?.dataset.layout === 'table' && cards?.dataset.layout === 'cards';
+        const layoutOf = id => document.querySelector(id)?.layout;
+        return layoutOf('#grid') === 'table' && layoutOf('#cards-grid') === 'cards';
       },
       null,
       { timeout: 8000 },
@@ -439,11 +438,9 @@ async function checkShell(browser, baseUrl, shell) {
         document.querySelector('.narrow-shell').style.inlineSize = '720px';
       });
       try {
-        await page.waitForFunction(
-          () => document.querySelector('#cards-grid table.data-grid')?.dataset.layout === 'table',
-          null,
-          { timeout: 5000 },
-        );
+        await page.waitForFunction(() => document.querySelector('#cards-grid')?.layout === 'table', null, {
+          timeout: 5000,
+        });
       } catch {
         failures.push('cards: table did not switch back to table layout after widening');
       }

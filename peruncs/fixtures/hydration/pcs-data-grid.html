@@ -1,25 +1,25 @@
-<section data-grid-root>
+<section>
   <h2 id="orders-label">Orders</h2>
-  <form class="data-grid-toolbar" aria-controls="orders"></form>
-  <wa-pcs-data-grid id="orders" size="m" density="compact" zebra>
-    <div class="data-grid-batch-actions"></div>
-    <div class="data-grid-sort-select"></div>
-    <table class="data-grid" data-grid aria-labelledby="orders-label">
+  <form aria-controls="orders"></form>
+  <wa-pcs-data-grid id="orders" size="m" density="compact" selectable zebra>
+    <div data-grid-actions></div>
+    <div data-grid-sort></div>
+    <table aria-labelledby="orders-label">
       <thead>
         <tr>
-          <th><wa-checkbox class="select-all-checkbox" aria-label="Select all"></wa-checkbox></th>
+          <th><wa-checkbox aria-label="Select all"></wa-checkbox></th>
           <th data-col="name">Name</th>
-          <th data-col="status" class="sortable"><button type="button" class="sort-button">Status</button></th>
+          <th data-col="status" aria-sort="none"><button type="button">Status</button></th>
         </tr>
       </thead>
       <tbody>
-        <tr data-id="1">
-          <td><wa-checkbox class="row-select-checkbox" value="1" aria-label="Select row 1"></wa-checkbox></td>
+        <tr data-row-id="1">
+          <td><wa-checkbox aria-label="Select row 1"></wa-checkbox></td>
           <td>Alpha</td>
           <td>Open</td>
         </tr>
-        <tr data-id="2">
-          <td><wa-checkbox class="row-select-checkbox" value="2" aria-label="Select row 2"></wa-checkbox></td>
+        <tr data-row-id="2">
+          <td><wa-checkbox aria-label="Select row 2"></wa-checkbox></td>
           <td>Beta</td>
           <td>Closed</td>
         </tr>

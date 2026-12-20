@@ -1,203 +1,204 @@
-// Runtime CDN smoke check with Playwright Chromium: loader, CSS, icons, Core controls and all PCS tags.
+// Loads the published (or a local) dist-cdn in Chromium: every component must work, and a page must pay only for the
+// components that it uses.
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
-import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
 import { chromium } from 'playwright';
-import { PACKAGE_NAME, defaultRepoRoot, loadReleaseConfig } from './release-config.mjs';
+import { runMain } from './cli.mjs';
+import { loadColdPage, serveFolder, summarize } from './cold-page.mjs';
+import { componentSlug, defaultRepoRoot, deriveVersion, loadReleaseConfig, PACKAGE_NAME } from './release-config.mjs';
 
-const MIME = {
-  '.js': 'text/javascript; charset=utf-8',
-  '.css': 'text/css; charset=utf-8',
-  '.json': 'application/json; charset=utf-8',
-  '.svg': 'image/svg+xml',
-  '.wasm': 'application/wasm',
-  '.woff2': 'font/woff2',
+const CORE_MARKUP = {
+  'wa-input': '<wa-input label="Input"></wa-input>',
+  'wa-select': '<wa-select label="Select"></wa-select>',
+  'wa-dialog': '<wa-dialog label="Dialog"></wa-dialog>',
+  'wa-icon': '<wa-icon library="smoke" name="heart"></wa-icon>',
 };
+const PCS_MARKUP = {
+  'wa-pcs-combobox': '<wa-pcs-combobox label="C" with-clear><option value="a" selected>A</option></wa-pcs-combobox>',
+  'wa-pcs-date-input': '<wa-pcs-date-input label="D"></wa-pcs-date-input>',
+  'wa-pcs-file-input': '<wa-pcs-file-input label="F"></wa-pcs-file-input>',
+  'wa-pcs-file-upload': '<wa-pcs-file-upload label="U"></wa-pcs-file-upload>',
+  'wa-pcs-data-grid':
+    '<wa-pcs-data-grid selectable><table><caption>People</caption><thead><tr><th></th><th>Name</th></tr></thead>' +
+    '<tbody><tr data-row-id="1"><td><wa-checkbox checked>Select Ada</wa-checkbox></td><td>Ada</td></tr></tbody>' +
+    '</table></wa-pcs-data-grid>',
+};
+const PCS_CODE = /(?:^|\/)pcs[-/]/;
+const IMAGE_CODE = /pcs-image-(?:prepare|worker|cropper)|image-(?:geometry|processing)/;
 
-export async function smokeCdn(options = {}) {
-  const { repoRoot = defaultRepoRoot(), localDir = null } = options;
-  const config = loadReleaseConfig(repoRoot).config;
-  const version = `${String(config.upstreamTag).replace(/^v/, '')}-pcs.${config.revision}`;
-  const baseUrl = (options.baseUrl || `https://cdn.jsdelivr.net/npm/${PACKAGE_NAME}@${version}/dist-cdn`).replace(
-    /\/$/,
-    '',
-  );
-  const tags = config.components ?? [];
-  const errors = [];
-  const requests = [];
-  let browser;
+const markupOf = tag => CORE_MARKUP[tag] ?? PCS_MARKUP[tag] ?? `<${tag}></${tag}>`;
 
-  try {
-    browser = await chromium.launch({ headless: true });
-    const page = await browser.newPage();
-    if (localDir) {
-      await page.route(`${baseUrl}/**`, route => {
-        const url = new URL(route.request().url());
-        const rel = decodeURIComponent(url.pathname.slice(new URL(baseUrl).pathname.length + 1));
-        const file = path.resolve(localDir, rel);
-        if (!file.startsWith(`${path.resolve(localDir)}${path.sep}`) || !existsSync(file)) {
-          errors.push(`local smoke route missing ${rel}`);
-          return route.fulfill({ status: 404, body: 'Not found' });
-        }
-        return route.fulfill({
-          status: 200,
-          contentType: MIME[path.extname(file)] ?? 'application/octet-stream',
-          body: readFileSync(file),
-        });
-      });
-    }
-    page.on('pageerror', error => errors.push(`pageerror: ${error.message}`));
-    page.on('console', msg => {
-      if (msg.type() === 'error') errors.push(`console.error: ${msg.text()}`);
-    });
-    page.on('requestfailed', request => errors.push(`requestfailed: ${request.url()}`));
-    page.on('response', response => {
-      requests.push(response.url());
-      if (response.status() >= 400) errors.push(`HTTP ${response.status()}: ${response.url()}`);
-    });
-
-    await page.setContent(`<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <link rel="stylesheet" href="${baseUrl}/styles/themes/default.css">
-  <link rel="stylesheet" href="${baseUrl}/styles/webawesome.css">
+const pageHtml = (base, tags, { styles = '', lang = 'en' } = {}) => `<!doctype html><html lang="${lang}"><head>${styles}
   <script type="module">
-    import { registerIconLibrary, setBasePath } from '${baseUrl}/webawesome.loader.js';
-    setBasePath('${baseUrl}');
-    registerIconLibrary('smoke', {
-      resolver: name => 'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><text>' + name + '</text></svg>',
-    });
-    window.__iconLibraryReady = true;
+    import { registerIconLibrary } from '${base}/webawesome.loader.js';
+    registerIconLibrary('smoke', { resolver: name =>
+      'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg"><text>' + name + '</text></svg>' });
   </script>
-  <script type="module" src="${baseUrl}/webawesome.loader.js"></script>
-</head>
-<body>
-  <wa-input id="core-input" label="Core input"></wa-input>
-  <wa-select id="core-select" label="Core select"></wa-select>
-  <wa-dialog id="core-dialog" label="Core dialog"></wa-dialog>
-</body>
-</html>`);
-    await page.waitForFunction(() => window.__iconLibraryReady === true, null, { timeout: 10000 });
-    await page.evaluate(() => {
-      const icon = document.createElement('wa-icon');
-      icon.setAttribute('library', 'smoke');
-      icon.setAttribute('name', 'heart');
-      document.body.append(icon);
-      const markup = [
-        '<wa-pcs-combobox label="C"><option value="a">A</option></wa-pcs-combobox>',
-        '<wa-pcs-date-input label="D"></wa-pcs-date-input>',
-        '<wa-pcs-date-picker></wa-pcs-date-picker>',
-        '<wa-pcs-file-input label="F"></wa-pcs-file-input>',
-        '<wa-pcs-file-upload label="U"></wa-pcs-file-upload>',
-        '<wa-pcs-image-cropper></wa-pcs-image-cropper>',
-        '<table><tr><td>R</td></tr></table><wa-pcs-data-grid></wa-pcs-data-grid>',
-      ].join('');
-      const holder = document.createElement('div');
-      holder.innerHTML = markup;
-      document.body.append(holder);
-    });
+</head><body>${tags.map(markupOf).join('')}</body></html>`;
 
-    const required = ['wa-input', 'wa-select', 'wa-dialog', 'wa-icon', ...tags];
-    await page.waitForFunction(names => names.every(name => Boolean(customElements.get(name))), required, {
-      timeout: 20000,
-    });
-    await page.evaluate(async names => {
-      const elements = names.flatMap(name => [...document.querySelectorAll(name)]);
-      await Promise.all(elements.map(el => (el.updateComplete ? el.updateComplete : Promise.resolve())));
-    }, required);
-    await page.waitForTimeout(200);
+/** Finds the folders of a component and of everything it is built from, as its `@dependency` tags say. */
+export function componentFolders(manifest, tag) {
+  const declarations = manifest.modules.flatMap(module => module.declarations ?? []);
+  const dependencies = new Map(declarations.map(({ tagName, dependencies: tags }) => [tagName, tags ?? []]));
+  const found = new Set([tag]);
 
-    const state = await page.evaluate(
-      names => ({
-        defined: names.map(name => [name, Boolean(customElements.get(name))]),
-        coreShadow: ['wa-input', 'wa-select', 'wa-dialog', 'wa-icon'].every(name => {
-          const el = document.querySelector(name);
-          return Boolean(el && el.shadowRoot);
-        }),
-        iconRendered: Boolean(
-          document.querySelector('wa-icon')?.shadowRoot?.innerHTML.includes('smoke') ||
-            document.querySelector('wa-icon')?.shadowRoot?.querySelector('img, svg'),
-        ),
-        pcsShadow: names
-          .filter(name => name.startsWith('wa-pcs-'))
-          .every(name => {
-            const el = document.querySelector(name);
-            return Boolean(el && el.shadowRoot);
-          }),
-        styleSheets: document.styleSheets.length,
-      }),
-      required,
-    );
-    for (const [name, defined] of state.defined) if (!defined) errors.push(`custom element not defined: ${name}`);
-    if (!state.coreShadow) errors.push('Core controls did not render shadow DOM');
-    if (!state.iconRendered) errors.push('custom icon library did not render');
-    if (!state.pcsShadow) errors.push('one or more PerunCS elements did not render shadow DOM');
-    if (state.styleSheets < 2) errors.push('CSS stylesheets did not load');
-    if (!requests.some(url => url.includes(`${baseUrl}/chunks/`))) errors.push('loader did not request dynamic chunks');
-
-    const assetOk = async rel => {
-      if (localDir) return existsSync(path.join(localDir, rel));
-      const response = await page.request.get(`${baseUrl}/${rel}`);
-      return response.ok();
-    };
-    for (const asset of [
-      'styles/themes/default.css',
-      'styles/themes/awesome.css',
-      'styles/themes/shoelace.css',
-      'styles/webawesome.css',
-      'translations/de.js',
-    ]) {
-      if (!(await assetOk(asset))) errors.push(`CDN asset not reachable: ${asset}`);
-    }
-    for (const tag of tags) {
-      const slug = tag.replace(/^wa-/, '');
-      if (!(await assetOk(`components/${slug}/${slug}.js`))) errors.push(`CDN component not reachable: ${slug}`);
-    }
-  } catch (error) {
-    errors.push(`smoke failed: ${error.message}`);
-  } finally {
-    if (browser) await browser.close().catch(() => {});
+  // The set grows while it is read, so this also reaches the dependencies of the dependencies.
+  for (const current of found) {
+    dependencies.get(current)?.forEach(dependency => found.add(dependency));
   }
-  return { ok: errors.length === 0, errors, baseUrl };
+
+  return new Set(Array.from(found, name => name.replace('wa-', '')));
 }
 
-function parseArgs(argv) {
-  const args = { repoRoot: defaultRepoRoot(), baseUrl: null, localDir: null, json: false };
-  for (let i = 0; i < argv.length; i++) {
-    const arg = argv[i];
-    if (arg === '--repo-root') args.repoRoot = path.resolve(argv[++i] ?? '');
-    else if (arg === '--base-url') args.baseUrl = argv[++i] ?? null;
-    else if (arg === '--local-dir') args.localDir = path.resolve(argv[++i] ?? '');
-    else if (arg === '--json') args.json = true;
-    else if (arg === '--help' || arg === '-h') args.help = true;
-    else throw new Error(`Unknown argument: ${arg}`);
+/** Runs in the page: shows that light-DOM enhancement, styles and icons work, not only that tags are defined. */
+function inspectPage() {
+  const grid = document.querySelector('wa-pcs-data-grid');
+
+  return {
+    icon: Boolean(document.querySelector('wa-icon').shadowRoot.querySelector('svg')),
+    styles: [...document.styleSheets].every(sheet => sheet.cssRules.length > 0) && document.styleSheets.length === 2,
+    grid: grid.selectedIds.join() === '1' && grid.querySelector('td:last-child').dataset.label === 'Name',
+  };
+}
+
+const TRANSLATED_TAGS = ['wa-dialog', 'wa-pcs-combobox', 'wa-pcs-file-input'];
+
+/** Runs in the page: the texts that its elements show now, or whether they are the expected ones. */
+function shownTexts(expected) {
+  const part = (tag, selector) => document.querySelector(tag).shadowRoot.querySelector(selector);
+  const texts = [
+    part('wa-dialog', '[part~="close-button"] wa-icon').label,
+    part('wa-pcs-combobox', '[part~="clear-button"]').getAttribute('aria-label'),
+    part('wa-pcs-file-input', '.browse').textContent.trim(),
+  ].join(' | ');
+
+  return expected === undefined ? texts : texts === expected;
+}
+
+/** What happens on the page, one after the other, and the texts that must show then without a reload. */
+const TRANSLATION_STEPS = [
+  [() => {}, 'Close | Clear entry | Choose files'],
+  [
+    async base => {
+      await import(`${base}/translations/de.js`);
+    },
+    'Schließen | Eingabe löschen | Choose files',
+  ],
+  [
+    async base => {
+      const { registerPcsTranslation } = await import(`${base}/utilities/pcs-localize.js`);
+      registerPcsTranslation('de', { chooseFiles: 'Dateien auswählen' });
+    },
+    'Schließen | Eingabe löschen | Dateien auswählen',
+  ],
+  [
+    () => {
+      document.documentElement.lang = 'bg';
+    },
+    'Close | Изчисти | Изберете файлове',
+  ],
+];
+
+async function checkTranslations(page, baseUrl) {
+  for (const [act, expected] of TRANSLATION_STEPS) {
+    await page.evaluate(act, baseUrl);
+    await page.waitForFunction(shownTexts, expected, { timeout: 10_000 }).catch(async () => {
+      throw new Error(`translations: expected "${expected}", found "${await page.evaluate(shownTexts)}"`);
+    });
   }
-  return args;
 }
 
-function isRunAsMain() {
-  return process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
-}
+export async function smokeCdn({ baseUrl, components }) {
+  const errors = [];
+  const report = {};
+  const manifest = await (await fetch(`${baseUrl}/custom-elements.json`)).json();
+  const browser = await chromium.launch();
 
-if (isRunAsMain()) {
+  const load = async (name, tags, options = {}) => {
+    const { inspect } = options;
+    const result = await loadColdPage(browser, { baseUrl, html: pageHtml(baseUrl, tags, options), tags, inspect });
+    errors.push(...result.errors.map(error => `${name}: ${error}`));
+    const summary = summarize(result.entries);
+    report[name] = { requests: summary.requests, transferBytes: summary.transferBytes };
+
+    if (summary.sources.length === 0) {
+      errors.push(`${name}: the scripts name no sources, so unexpected code would not be found`);
+    }
+
+    return { ...summary, inspected: result.inspected };
+  };
+
   try {
-    const args = parseArgs(process.argv.slice(2));
-    if (args.help) {
-      console.log('Usage: node peruncs/scripts/smoke-cdn.mjs [--base-url URL] [--local-dir DIR] [--json]');
-      process.exit(0);
+    const everything = await load('all components', [...Object.keys(CORE_MARKUP), ...components], {
+      styles: ['themes/default.css', 'webawesome.css']
+        .map(file => `<link rel="stylesheet" href="${baseUrl}/styles/${file}" crossorigin>`)
+        .join(''),
+      inspect: page => page.evaluate(inspectPage),
+    });
+
+    for (const [check, passed] of Object.entries(everything.inspected)) {
+      if (!passed) errors.push(`all components: the ${check} check failed`);
     }
-    const result = await smokeCdn(args);
-    if (args.json) console.log(JSON.stringify(result, null, 2));
-    else if (result.ok) console.log(`CDN smoke OK: ${result.baseUrl}`);
-    else {
-      console.error(`CDN smoke failed with ${result.errors.length} error(s):`);
-      for (const error of result.errors) console.error(`  - ${error}`);
+
+    await load('translations', TRANSLATED_TAGS, { lang: 'de', inspect: page => checkTranslations(page, baseUrl) });
+
+    const loader = await load('loader', []);
+    const early = loader.sources.filter(source => PCS_CODE.test(source));
+
+    if (early.length > 0) {
+      errors.push(`loader: loads PerunCS code on every page: ${early.join(', ')}`);
     }
-    process.exit(result.ok ? 0 : 1);
-  } catch (error) {
-    console.error(String(error?.stack ?? error));
-    process.exit(1);
+
+    for (const tag of components) {
+      const slug = componentSlug(tag);
+      const { sources } = await load(slug, [tag]);
+      const allowed = componentFolders(manifest, tag);
+      const unexpected = sources.filter(source => {
+        if (loader.sources.includes(source)) {
+          return false;
+        }
+
+        const owner = /^src\/components\/([^/]+)\//.exec(source)?.[1];
+
+        return (owner && !allowed.has(owner)) || (IMAGE_CODE.test(source) && slug !== 'pcs-image-cropper');
+      });
+
+      if (unexpected.length > 0) {
+        errors.push(`${slug}: loads code that it does not need: ${unexpected.join(', ')}`);
+      }
+    }
+  } finally {
+    await browser.close();
   }
+
+  return { errors, report };
 }
+
+await runMain(import.meta.url, async argv => {
+  const { values } = parseArgs({
+    args: argv,
+    options: { 'local-dir': { type: 'string' }, config: { type: 'string' } },
+  });
+  const config = values.config
+    ? JSON.parse(readFileSync(values.config, 'utf8'))
+    : loadReleaseConfig(defaultRepoRoot()).config;
+  const local = values['local-dir'];
+
+  if (local && !existsSync(path.join(local, 'webawesome.loader.js'))) {
+    throw new Error(`${local} is not a dist-cdn folder`);
+  }
+
+  const server = local ? await serveFolder(local) : null;
+
+  try {
+    const baseUrl = server?.url ?? `https://cdn.jsdelivr.net/npm/${PACKAGE_NAME}@${deriveVersion(config)}/dist-cdn`;
+    const { errors, report } = await smokeCdn({ baseUrl, components: config.components });
+    console.table(report);
+    errors.forEach(error => console.error(error));
+    process.exitCode = errors.length > 0 ? 1 : 0;
+  } finally {
+    await server?.close();
+  }
+});

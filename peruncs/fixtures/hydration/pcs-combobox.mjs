@@ -27,7 +27,7 @@ export async function verify(page, { stage }) {
   });
 
   if (stage === 'initial') {
-    const input = page.locator('#country input[part~="display-input"]');
+    const input = page.locator('#country input[part~="input"]');
     await input.click();
     await page.keyboard.press('ArrowDown');
     await page.waitForFunction(() => window.__pcsEvents.show === 1, null, { timeout: 5000 });

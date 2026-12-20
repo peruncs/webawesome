@@ -36,11 +36,11 @@
     color: rgb(12, 34, 56);
   }
 
-  .app-override .data-grid {
+  .app-override table {
     border-color: rgb(12, 34, 56);
   }
 
-  .app-override .data-grid td#override-cell-name {
+  .app-override table td#override-cell-name {
     padding-block: 24px;
     padding-inline: 20px;
     border-block-end-color: rgb(12, 34, 56);

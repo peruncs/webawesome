@@ -1,0 +1,95 @@
+/* Core's native styles do the rest: webawesome.css styles headings, code, tables and links with the theme tokens. */
+:root {
+  --line: var(--wa-border-width-s) solid var(--wa-color-surface-border);
+}
+
+body {
+  margin: 0;
+  overflow-wrap: break-word; /* long links on narrow screens */
+}
+
+header.site,
+main,
+footer.site {
+  max-width: 68rem;
+  margin: 0 auto;
+  padding: 1rem 1.25rem;
+}
+
+header.site {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1.25rem;
+  border-bottom: var(--line);
+
+  nav {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+  }
+}
+
+.site-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  margin-inline-start: auto;
+  font-size: var(--wa-font-size-xs);
+
+  label {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    inline-size: auto;
+  }
+
+  select {
+    inline-size: auto;
+    font-size: var(--wa-font-size-s);
+  }
+}
+
+main pre {
+  overflow-x: auto;
+}
+
+main :not(pre) > code {
+  overflow-wrap: anywhere;
+}
+
+.manifest-reference {
+  margin-block-start: 2.5rem;
+}
+
+h1 code {
+  font-size: 0.6em;
+}
+
+.table-wrap {
+  overflow-x: auto;
+}
+
+.table-wrap table {
+  font-size: var(--wa-font-size-s);
+}
+
+.table-wrap :is(th, td) {
+  vertical-align: top;
+}
+
+.demo {
+  margin-block: 1rem 2rem;
+  padding: 1rem;
+  border: var(--line);
+  border-radius: 0.4rem;
+}
+
+.demo > output {
+  display: block;
+  min-height: 1.5em;
+  margin-top: 0.75rem;
+  font-family: ui-monospace, monospace;
+  font-size: 0.9rem;
+  overflow-wrap: anywhere;
+}

@@ -1,15 +1,15 @@
 // Private built-in XHR transport for wa-pcs-file-upload. Side-effect free; not part of the public package API.
 
 import {
-  isPcsHttpStatus,
   isPcsUploadSuccessStatus,
   pcsAbortError,
   PcsUploadError,
-  type PcsUploadResult,
+  throwIfPcsAborted,
+  type PcsUploadErrorCode,
   type PcsUploadTransport,
 } from '../../utilities/pcs-upload.js';
 
-/** Snapshotted settings for the built-in XHR transport. */
+/** The settings for the built-in XHR transport. */
 export interface PcsXhrOptions {
   action: string;
   method?: 'POST' | 'PUT';
@@ -20,360 +20,150 @@ export interface PcsXhrOptions {
   idleTimeoutMs?: number;
 }
 
-function normalizeIdleTimeout(value: unknown): number {
-  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
-}
+/** The response body: parsed JSON when the server says so, otherwise text, or `undefined` when it is empty. */
+function responseBody(xhr: XMLHttpRequest): unknown {
+  const text = xhr.responseText;
 
-function parseXhrBody(xhr: XMLHttpRequest): unknown {
-  let text = '';
-
-  try {
-    text = typeof xhr.responseText === 'string' ? xhr.responseText : '';
-  } catch {
-    return undefined;
-  }
-
-  if (!text) {
-    return undefined;
-  }
-
-  let type = '';
-
-  try {
-    type = (xhr.getResponseHeader?.('content-type') || '').toLowerCase();
-  } catch {
-    type = '';
-  }
-
-  if (type.includes('json')) {
+  if (xhr.getResponseHeader('content-type')?.toLowerCase().includes('json')) {
     try {
       return JSON.parse(text);
     } catch {
-      return text;
+      // The server announced JSON and sent something else. The text is more useful than an error.
     }
   }
 
-  return text;
+  return text || undefined;
 }
 
-function parseRetryAfter(value: string | null | undefined, now = Date.now()): number | undefined {
-  if (typeof value !== 'string') {
-    return undefined;
+/** A `Retry-After` header, which holds seconds or a date, in milliseconds from now. */
+function retryAfter(xhr: XMLHttpRequest): number | undefined {
+  const value = xhr.getResponseHeader('retry-after')?.trim() ?? '';
+
+  if (/^\d+$/.test(value)) {
+    return Number(value) * 1000;
   }
 
-  const trimmed = value.trim();
+  const date = Date.parse(value);
 
-  if (!trimmed) {
-    return undefined;
-  }
-
-  if (/^\d+$/.test(trimmed)) {
-    const seconds = Number(trimmed);
-
-    return Number.isFinite(seconds) && seconds >= 0 ? Math.round(seconds * 1000) : undefined;
-  }
-
-  const date = Date.parse(trimmed);
-
-  if (!Number.isFinite(date)) {
-    return undefined;
-  }
-
-  return Math.max(0, date - now);
+  return Number.isNaN(date) ? undefined : Math.max(0, date - Date.now());
 }
 
-function normalizeMethod(value: unknown): 'POST' | 'PUT' {
-  return typeof value === 'string' && value.toUpperCase() === 'PUT' ? 'PUT' : 'POST';
-}
-
-function snapshotRecord(value: Readonly<Record<string, string>> | undefined): Record<string, string> {
-  const out: Record<string, string> = {};
-
-  if (value && typeof value === 'object') {
-    for (const [name, entry] of Object.entries(value)) {
-      out[name] = String(entry);
-    }
-  }
-
-  return Object.freeze(out);
-}
+/** Reports an exception that the browser threw as a typed failure. */
+const failure = (code: PcsUploadErrorCode, cause: unknown) =>
+  new PcsUploadError(code, { message: cause instanceof Error ? cause.message : String(cause), cause });
 
 /**
- * Creates a `PcsUploadTransport` that sends exactly one prepared part with XMLHttpRequest. All options,
- * headers and fields are copied once so in-flight requests never read mutable element properties.
+ * Creates a `PcsUploadTransport` that sends exactly one prepared part with XMLHttpRequest. Headers and fields are copied
+ * once, so a request in flight never reads mutable element properties.
  */
 export function createPcsXhrTransport(options: PcsXhrOptions): PcsUploadTransport {
-  const action = typeof options.action === 'string' ? options.action.trim() : '';
-  const method = normalizeMethod(options.method);
-  const fieldName = typeof options.fieldName === 'string' && options.fieldName ? options.fieldName : 'file';
-  const fields = snapshotRecord(options.fields);
-  const headers = snapshotRecord(options.headers);
-  const idleTimeoutMs = normalizeIdleTimeout(options.idleTimeoutMs);
+  const { method = 'POST', fieldName, idleTimeoutMs = 0 } = options;
+  const action = options.action.trim();
+  const fields = Object.entries(options.fields ?? {});
+  const headers = Object.entries(options.headers ?? {});
 
-  return (file, parts, ctx): Promise<PcsUploadResult> => {
-    if (ctx.signal?.aborted) {
-      return Promise.reject(pcsAbortError());
-    }
+  return async (file, parts, { signal, progress }) => {
+    throwIfPcsAborted(signal);
 
     if (!action) {
-      return Promise.reject(new PcsUploadError('configuration', 'Missing upload action'));
+      throw new PcsUploadError('configuration', 'Missing upload action');
     }
 
-    if (!Array.isArray(parts) || parts.length !== 1 || !parts[0] || !(parts[0].blob instanceof Blob)) {
-      return Promise.reject(
-        new PcsUploadError('configuration', 'The built-in upload transport requires exactly one prepared part'),
+    if (parts.length !== 1) {
+      throw new PcsUploadError(
+        'configuration',
+        'The built-in upload transport requires exactly one prepared part; use a custom transport for multiple parts',
       );
     }
 
-    if (typeof XMLHttpRequest === 'undefined') {
-      return Promise.reject(new PcsUploadError('configuration', 'XMLHttpRequest is not available'));
+    const [{ blob, filename }] = parts;
+    const xhr = new XMLHttpRequest();
+    let body: Blob | FormData = blob;
+
+    try {
+      xhr.open(method, action);
+      headers.forEach(([name, value]) => xhr.setRequestHeader(name, value));
+
+      if (method === 'PUT' && !headers.some(([name]) => name.toLowerCase() === 'content-type')) {
+        xhr.setRequestHeader('Content-Type', blob.type || 'application/octet-stream');
+      }
+    } catch (error) {
+      throw failure('configuration', error);
     }
 
-    const part = parts[0];
+    if (method === 'POST') {
+      body = new FormData();
 
-    return new Promise<PcsUploadResult>((resolve, reject) => {
-      const xhr = new XMLHttpRequest();
-      const signal = ctx.signal;
-      let upload: XMLHttpRequestUpload | undefined;
-
-      try {
-        upload = xhr.upload;
-      } catch {
-        upload = undefined;
+      for (const [name, value] of fields) {
+        body.append(name, value);
       }
 
-      let settled = false;
-      let timeoutCause = false;
+      body.append(fieldName || 'file', blob, filename || file.name);
+    }
+
+    return new Promise((resolve, reject) => {
       let idleTimer: ReturnType<typeof setTimeout> | undefined;
       let lastLoaded = -1;
 
-      const stopIdleTimer = () => {
-        if (idleTimer !== undefined) {
-          clearTimeout(idleTimer);
-          idleTimer = undefined;
-        }
-      };
-
-      const cleanup = () => {
+      const stopIdleTimer = () => clearTimeout(idleTimer);
+      const cleanUp = () => {
         stopIdleTimer();
-        try {
-          signal?.removeEventListener('abort', onAbortSignal);
-        } catch {
-          // The signal may be from a foreign implementation.
-        }
-        xhr.onload = null;
-        xhr.onerror = null;
-        xhr.onabort = null;
-        xhr.ontimeout = null;
-
-        if (upload) {
-          upload.onprogress = null;
-          upload.onload = null;
-          upload.onerror = null;
-        }
+        signal.removeEventListener('abort', abort);
+        xhr.onload = xhr.onerror = xhr.onabort = xhr.ontimeout = null;
+        xhr.upload.onload = xhr.upload.onprogress = null;
       };
-
-      const finish = (fn: () => void) => {
-        if (settled) {
-          return;
-        }
-
-        settled = true;
-        cleanup();
-        fn();
+      const fail = (error: Error) => {
+        cleanUp();
+        reject(error);
       };
-
-      const abortXhr = () => {
-        try {
-          xhr.abort();
-        } catch {
-          // Aborting a stub or an already-finished request must not throw.
-        }
+      const abort = () => {
+        // Settle first, so the abort event of the request cannot change the reason.
+        fail(pcsAbortError());
+        xhr.abort();
       };
-
-      const timeoutFailure = () => {
-        if (settled) {
-          return;
-        }
-
-        // Record the cause before aborting: a synchronous abort callback must stay a timeout.
-        timeoutCause = true;
-        const error = new PcsUploadError('timeout');
-        finish(() => reject(error));
-        abortXhr();
-      };
-
-      const armIdleTimer = () => {
-        if (idleTimeoutMs <= 0 || settled) {
-          return;
-        }
-
+      const restartIdleTimer = () => {
         stopIdleTimer();
-        idleTimer = setTimeout(() => {
-          idleTimer = undefined;
-          timeoutFailure();
-        }, idleTimeoutMs);
+
+        if (idleTimeoutMs > 0 && Number.isFinite(idleTimeoutMs)) {
+          idleTimer = setTimeout(() => {
+            fail(new PcsUploadError('timeout'));
+            xhr.abort();
+          }, idleTimeoutMs);
+        }
       };
 
-      const onAbortSignal = () => {
-        if (settled) {
-          return;
+      xhr.upload.onprogress = ({ loaded, total, lengthComputable }) => {
+        if (loaded > lastLoaded) {
+          lastLoaded = loaded;
+          restartIdleTimer();
         }
 
-        finish(() => reject(pcsAbortError()));
-        abortXhr();
+        progress(loaded, lengthComputable ? total : undefined);
       };
-
-      if (upload) {
-        upload.onprogress = event => {
-          if (settled) {
-            return;
-          }
-
-          const loaded =
-            typeof event.loaded === 'number' && Number.isFinite(event.loaded) && event.loaded >= 0 ? event.loaded : 0;
-          const total =
-            event.lengthComputable &&
-            typeof event.total === 'number' &&
-            Number.isFinite(event.total) &&
-            event.total >= 0
-              ? event.total
-              : undefined;
-
-          ctx.progress(loaded, total);
-
-          if (idleTimeoutMs > 0) {
-            if (loaded > lastLoaded) {
-              lastLoaded = loaded;
-              armIdleTimer();
-            }
-
-            if (total !== undefined && loaded >= total) {
-              stopIdleTimer();
-            }
-          }
-        };
-        upload.onload = () => {
-          if (!settled) {
-            stopIdleTimer();
-          }
-        };
-      }
-
+      // The server may take its time once it has every byte.
+      xhr.upload.onload = stopIdleTimer;
+      xhr.onerror = () => fail(new PcsUploadError('network'));
+      xhr.ontimeout = () => fail(new PcsUploadError('timeout'));
+      xhr.onabort = () => fail(pcsAbortError());
       xhr.onload = () => {
-        const body = parseXhrBody(xhr);
-        const status = xhr.status;
+        const { status } = xhr;
 
         if (isPcsUploadSuccessStatus(status)) {
-          finish(() => resolve({ status, ...(body !== undefined ? { body } : {}) }));
-
-          return;
-        }
-
-        if (isPcsHttpStatus(status)) {
-          let retryAfterMs: number | undefined;
-
-          try {
-            retryAfterMs = parseRetryAfter(xhr.getResponseHeader?.('retry-after'));
-          } catch {
-            retryAfterMs = undefined;
-          }
-
-          const error = new PcsUploadError('http', {
-            status,
-            ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
-          });
-          finish(() => reject(error));
-
-          return;
-        }
-
-        finish(() => reject(new PcsUploadError('network', 'The server returned an invalid HTTP status.')));
-      };
-      xhr.onerror = () => finish(() => reject(new PcsUploadError('network')));
-      xhr.ontimeout = () => {
-        if (!settled) {
-          timeoutCause = true;
-        }
-        finish(() => reject(new PcsUploadError('timeout')));
-      };
-      xhr.onabort = () => {
-        finish(() => reject(timeoutCause ? new PcsUploadError('timeout') : pcsAbortError()));
-      };
-
-      try {
-        xhr.open(method, action, true);
-      } catch (error) {
-        finish(() =>
-          reject(
-            new PcsUploadError('configuration', {
-              message: error instanceof Error ? error.message : String(error),
-              cause: error,
-            }),
-          ),
-        );
-
-        return;
-      }
-
-      let hasContentType = false;
-
-      try {
-        for (const [name, value] of Object.entries(headers)) {
-          if (name.toLowerCase() === 'content-type') {
-            hasContentType = true;
-          }
-          xhr.setRequestHeader(name, value);
-        }
-
-        if (method === 'PUT' && !hasContentType) {
-          xhr.setRequestHeader('Content-Type', part.blob.type || 'application/octet-stream');
-        }
-      } catch (error) {
-        finish(() =>
-          reject(
-            new PcsUploadError('configuration', {
-              message: error instanceof Error ? error.message : String(error),
-              cause: error,
-            }),
-          ),
-        );
-
-        return;
-      }
-
-      signal?.addEventListener('abort', onAbortSignal, { once: true });
-
-      if (signal?.aborted) {
-        onAbortSignal();
-
-        return;
-      }
-
-      try {
-        if (method === 'POST') {
-          const data = new FormData();
-
-          for (const [name, value] of Object.entries(fields)) {
-            data.append(name, value);
-          }
-
-          data.append(fieldName, part.blob, part.filename || file.name);
-          armIdleTimer();
-          xhr.send(data);
+          const response = responseBody(xhr);
+          cleanUp();
+          resolve({ status, ...(response !== undefined ? { body: response } : {}) });
         } else {
-          armIdleTimer();
-          xhr.send(part.blob);
+          fail(new PcsUploadError('http', { status, retryAfterMs: retryAfter(xhr) }));
         }
+      };
+
+      signal.addEventListener('abort', abort);
+      restartIdleTimer();
+
+      try {
+        xhr.send(body);
       } catch (error) {
-        finish(() =>
-          reject(
-            new PcsUploadError('network', {
-              message: error instanceof Error ? error.message : String(error),
-              cause: error,
-            }),
-          ),
-        );
+        fail(failure('network', error));
       }
     });
   };

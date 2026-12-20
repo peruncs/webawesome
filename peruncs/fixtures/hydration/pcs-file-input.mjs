@@ -9,9 +9,7 @@ async function dropNote(page) {
     const dropzone = el.shadowRoot.querySelector('[part~="dropzone"]');
     const dataTransfer = new DataTransfer();
     dataTransfer.items.add(new File(['hello world'], 'note.txt', { type: 'text/plain' }));
-    dropzone.dispatchEvent(
-      new DragEvent('drop', { bubbles: true, cancelable: true, composed: true, dataTransfer }),
-    );
+    dropzone.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, composed: true, dataTransfer }));
   });
 }
 
@@ -44,10 +42,14 @@ export async function verify(page, { stage }) {
   assert.equal(counts.input, 1, 'drop must emit exactly one input');
   assert.equal(counts.change, 1, 'drop must emit exactly one change');
   const names = await page.evaluate(() =>
-    new FormData(document.getElementById('file-form')).getAll('doc').map(entry => (entry instanceof File ? entry.name : String(entry))),
+    new FormData(document.getElementById('file-form'))
+      .getAll('doc')
+      .map(entry => (entry instanceof File ? entry.name : String(entry))),
   );
   assert.deepEqual(names, ['note.txt'], 'form must submit the dropped file under doc');
-  const summary = await page.evaluate(() => document.getElementById('doc').shadowRoot.querySelector('[part~="summary"]').textContent.trim());
+  const summary = await page.evaluate(() =>
+    document.getElementById('doc').shadowRoot.querySelector('[part~="summary"]').textContent.trim(),
+  );
   assert.match(summary, /note\.txt/, 'summary must show the file name');
 
   if (stage === 'initial') {
@@ -60,7 +62,9 @@ export async function verify(page, { stage }) {
     assert.equal(counts.clear, 1, 'clear must emit exactly one wa-clear');
     assert.equal(counts.input, 2, 'clear must emit an additional input');
     assert.equal(counts.change, 2, 'clear must emit an additional change');
-    const remaining = await page.evaluate(() => new FormData(document.getElementById('file-form')).getAll('doc').length);
+    const remaining = await page.evaluate(
+      () => new FormData(document.getElementById('file-form')).getAll('doc').length,
+    );
     assert.equal(remaining, 0, 'cleared input must submit nothing');
   }
 }

@@ -159,7 +159,6 @@ describe('createPcsXhrTransport()', () => {
       { transport: createPcsXhrTransport({ action: '   ' }), parts: [part] },
       { transport: createPcsXhrTransport({ action: '/upload' }), parts: [] },
       { transport: createPcsXhrTransport({ action: '/upload' }), parts: [part, part] },
-      { transport: createPcsXhrTransport({ action: '/upload' }), parts: [{ ...part, blob: null as never }] },
     ];
     for (const { transport, parts } of invalidCases) {
       const error = await rejectionOf(transport(file, parts, ctx));

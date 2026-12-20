@@ -2,21 +2,24 @@
 // initial: the grid enhances the light-DOM table, then clicking a row checkbox emits exactly one
 // wa-pcs-grid-selection-change with selectedIds ['1'].
 // reload: clicking the sortable header's sort button emits exactly one wa-sort-change for 'status'.
-// Assumption: the component writes data-layout to the table and listens to checkbox change events.
 import assert from 'node:assert/strict';
 
 async function setup(page) {
   await page.waitForFunction(() => Boolean(customElements.get('wa-pcs-data-grid')));
-  await page.waitForFunction(() => {
-    const grid = document.getElementById('orders');
-    const table = grid?.querySelector('table.data-grid');
-    return Boolean(grid && table && table.hasAttribute('data-layout') && table.getAttribute('role') === 'table');
-  }, null, { timeout: 5000 });
+  await page.waitForFunction(
+    () => {
+      const grid = document.getElementById('orders');
+      const table = grid?.querySelector('table');
+      return Boolean(grid && table && table.getAttribute('role') === 'table');
+    },
+    null,
+    { timeout: 5000 },
+  );
   await page.evaluate(async () => {
     await customElements.whenDefined('wa-checkbox');
     const grid = document.getElementById('orders');
     await grid.updateComplete;
-    const box = grid.querySelector('wa-checkbox.row-select-checkbox');
+    const box = grid.querySelector('tbody wa-checkbox');
     if (box) {
       await box.updateComplete;
     }
@@ -37,7 +40,7 @@ export async function verify(page, { stage }) {
 
   if (stage === 'initial') {
     await page.evaluate(() => {
-      const checkbox = document.querySelector('wa-pcs-data-grid .row-select-checkbox[value="1"]');
+      const checkbox = document.querySelector('wa-pcs-data-grid [data-row-id="1"] wa-checkbox');
       checkbox.shadowRoot.querySelector('input').click();
     });
     await page.waitForFunction(() => window.__gridEvents.selection === 1, null, { timeout: 5000 });
@@ -49,7 +52,7 @@ export async function verify(page, { stage }) {
     const selected = await page.evaluate(() => document.getElementById('orders').selectedIds);
     assert.deepEqual(selected, ['1'], 'selectedIds getter must match');
   } else {
-    await page.locator('#orders .sort-button').click();
+    await page.locator('#orders th[aria-sort] button').click();
     await page.waitForFunction(() => window.__gridEvents.sort === 1, null, { timeout: 5000 });
     await page.waitForTimeout(50);
     const state = await page.evaluate(() => ({ ...window.__gridEvents }));

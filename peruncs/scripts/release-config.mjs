@@ -4,6 +4,7 @@ import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
+import { writeOutputs } from './cli.mjs';
 
 export const CONFIG_KEYS = ['upstreamTag', 'upstreamSha', 'revision', 'components', 'allowedUpstreamChanges'];
 export const CONFIG_RELATIVE_PATH = 'peruncs/release.json';
@@ -19,7 +20,6 @@ export const FORK_WORKFLOWS = [
 ];
 export const COMPONENT_TAG_RE = /^wa-pcs-[a-z0-9]+(-[a-z0-9]+)*$/;
 export const UPSTREAM_TAG_RE = /^v\d+\.\d+\.\d+$/;
-export const VERSION_RE = /^(\d+)\.(\d+)\.(\d+)-pcs\.(\d+)$/;
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 
@@ -77,55 +77,6 @@ export function deriveTag(config) {
 
 export function upstreamVersion(config) {
   return String(config.upstreamTag).replace(/^v/, '');
-}
-
-export function parseVersion(version) {
-  const match = VERSION_RE.exec(String(version ?? '').trim());
-
-  if (!match) {
-    return null;
-  }
-
-  return {
-    major: Number(match[1]),
-    minor: Number(match[2]),
-    patch: Number(match[3]),
-    revision: Number(match[4]),
-    raw: String(version).trim(),
-  };
-}
-
-/** Compares two release versions; returns negative, zero or positive, or null when either is invalid. */
-export function compareReleaseVersions(a, b) {
-  const left = parseVersion(a);
-  const right = parseVersion(b);
-
-  if (!left || !right) {
-    return null;
-  }
-
-  for (const key of ['major', 'minor', 'patch', 'revision']) {
-    if (left[key] !== right[key]) {
-      return left[key] - right[key];
-    }
-  }
-
-  return 0;
-}
-
-/** True when the candidate is a forward release relative to the current npm latest. */
-export function isForwardRelease(candidate, currentLatest) {
-  if (!currentLatest) {
-    return true;
-  }
-
-  const order = compareReleaseVersions(candidate, currentLatest);
-
-  if (order === null) {
-    return true;
-  }
-
-  return order > 0;
 }
 
 export function componentSlug(tagOrSlug) {
@@ -314,7 +265,9 @@ export function validateReleaseConfig(config, options = {}) {
         }
 
         if (registered && bridgeCount !== 1) {
-          errors.push(`allowedUpstreamChanges lists ${ALLOWED_UPSTREAM_PATH} but the exact bridge line is missing (stale entry)`);
+          errors.push(
+            `allowedUpstreamChanges lists ${ALLOWED_UPSTREAM_PATH} but the exact bridge line is missing (stale entry)`,
+          );
         }
       } else if (entries.includes(ALLOWED_UPSTREAM_PATH)) {
         errors.push(`allowedUpstreamChanges lists ${ALLOWED_UPSTREAM_PATH} but the file does not exist`);
@@ -344,7 +297,9 @@ export function validateReleaseConfig(config, options = {}) {
         const resolved = git(repoRoot, ['rev-parse', `${config.upstreamTag}^{commit}`]);
 
         if (resolved !== config.upstreamSha) {
-          errors.push(`upstreamTag ${config.upstreamTag} resolves to ${resolved}, not upstreamSha ${config.upstreamSha}`);
+          errors.push(
+            `upstreamTag ${config.upstreamTag} resolves to ${resolved}, not upstreamSha ${config.upstreamSha}`,
+          );
         }
       } catch {
         errors.push(`upstreamTag ${config.upstreamTag} does not resolve in this repository`);
@@ -375,7 +330,13 @@ export function validateReleaseConfig(config, options = {}) {
 }
 
 function parseArgs(argv) {
-  const args = { allowEmptyComponents: false, checkGit: true, repoRoot: defaultRepoRoot(), json: false };
+  const args = {
+    allowEmptyComponents: false,
+    checkGit: true,
+    repoRoot: defaultRepoRoot(),
+    json: false,
+    githubOutput: false,
+  };
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
@@ -383,6 +344,7 @@ function parseArgs(argv) {
     if (arg === '--allow-empty-components') args.allowEmptyComponents = true;
     else if (arg === '--skip-git') args.checkGit = false;
     else if (arg === '--json') args.json = true;
+    else if (arg === '--github-output') args.githubOutput = true;
     else if (arg === '--repo-root') args.repoRoot = path.resolve(argv[++i] ?? '');
     else if (arg === '--help' || arg === '-h') args.help = true;
     else throw new Error(`Unknown argument: ${arg}`);
@@ -401,7 +363,7 @@ if (isRunAsMain()) {
 
     if (args.help) {
       console.log(
-        'Usage: node peruncs/scripts/release-config.mjs [--repo-root DIR] [--allow-empty-components] [--skip-git] [--json]',
+        'Usage: node peruncs/scripts/release-config.mjs [--repo-root DIR] [--allow-empty-components] [--skip-git] [--json] [--github-output]',
       );
       process.exit(0);
     }
@@ -419,6 +381,7 @@ if (isRunAsMain()) {
           {
             ok: result.ok,
             errors: result.errors,
+            config: result.config,
             version: result.version,
             tag: result.tag,
             routes: result.config && Array.isArray(result.config.components) ? pagesRoutes(result.config) : [],
@@ -427,6 +390,9 @@ if (isRunAsMain()) {
           2,
         ),
       );
+    } else if (result.ok && args.githubOutput) {
+      const { upstreamTag, upstreamSha } = result.config;
+      writeOutputs({ version: result.version, tag: result.tag, upstreamTag, upstreamSha });
     } else if (result.ok) {
       console.log(`Release config OK: ${PACKAGE_NAME}@${result.version} (${result.tag})`);
       for (const route of pagesRoutes(result.config)) {

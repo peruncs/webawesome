@@ -1,0 +1,14 @@
+<wa-pcs-file-upload id="demo-upload" label="Upload files" multiple accept="image/*,.pdf" max-files="6" auto>
+  <span slot="empty">Drop files to upload</span>
+</wa-pcs-file-upload>
+<script type="module">
+  // A transport that stays in the browser. Set `action` instead to send real requests.
+  document.getElementById('demo-upload').transport = async (file, parts, { signal, progress }) => {
+    for (let step = 1; step <= 4; step++) {
+      await new Promise(resolve => setTimeout(resolve, 120));
+      signal.throwIfAborted();
+      progress((file.size * step) / 4, file.size);
+    }
+    return { status: 200, body: { name: file.name } };
+  };
+</script>
