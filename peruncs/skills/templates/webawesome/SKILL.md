@@ -10,7 +10,7 @@ license: MIT
 metadata:
   author: PerunCS
   version: "{{version}}"
-  homepage: https://peruncs.github.io/webawesome/
+  homepage: https://peruncs.com/webawesome/
   repository: https://github.com/peruncs/webawesome
 compatibility: Works in modern browsers. Requires no build tools when using the CDN. Works with bundlers like Webpack and Vite when installed from the release archive.
 ---
@@ -19,7 +19,7 @@ compatibility: Works in modern browsers. Requires no build tools when using the 
 
 PerunCS Web Awesome is a public fork of Web Awesome Core `{{upstreamTag}}` with seven added `wa-pcs-*` elements. All 81 Core
 components keep their upstream API. Core documentation lives upstream at https://webawesome.com/docs/; the additions
-are documented at https://peruncs.github.io/webawesome/.
+are documented at https://peruncs.com/webawesome/.
 
 ## Setup
 
@@ -58,13 +58,13 @@ declarations, `custom-elements.json`, React wrappers and editor metadata in `@pe
 
 | Element | Use it for | Documentation |
 | --- | --- | --- |
-| `wa-pcs-combobox` | Searchable single or multiple select over light-DOM option elements, with optional custom values and option creation | https://peruncs.github.io/webawesome/components/pcs-combobox/ |
-| `wa-pcs-date-picker` | Inline calendar for a single date or a date range | https://peruncs.github.io/webawesome/components/pcs-date-picker/ |
-| `wa-pcs-date-input` | Form-associated date, date-time and date-range field with popup calendar, time controls and presets | https://peruncs.github.io/webawesome/components/pcs-date-input/ |
-| `wa-pcs-file-input` | Form-associated file picker and drop target with accept, size and count validation | https://peruncs.github.io/webawesome/components/pcs-file-input/ |
-| `wa-pcs-file-upload` | Upload queue with progress, retry, cancel, concurrency and custom prepare or transport adapters | https://peruncs.github.io/webawesome/components/pcs-file-upload/ |
-| `wa-pcs-image-cropper` | Image preview with an interactive crop selection, aspect presets and normalized crop events | https://peruncs.github.io/webawesome/components/pcs-image-cropper/ |
-| `wa-pcs-data-grid` | Light-DOM responsive table that switches to cards, with selection, sort intent and busy state | https://peruncs.github.io/webawesome/components/pcs-data-grid/ |
+| `wa-pcs-combobox` | Searchable single or multiple select over light-DOM option elements, with optional custom values and option creation | https://peruncs.com/webawesome/components/pcs-combobox/ |
+| `wa-pcs-date-picker` | Inline calendar for a single date or a date range | https://peruncs.com/webawesome/components/pcs-date-picker/ |
+| `wa-pcs-date-input` | Form-associated date, date-time and date-range field with popup calendar, time controls and presets | https://peruncs.com/webawesome/components/pcs-date-input/ |
+| `wa-pcs-file-input` | Form-associated file picker and drop target with accept, size and count validation | https://peruncs.com/webawesome/components/pcs-file-input/ |
+| `wa-pcs-file-upload` | Upload queue with progress, retry, cancel, concurrency and custom prepare or transport adapters | https://peruncs.com/webawesome/components/pcs-file-upload/ |
+| `wa-pcs-image-cropper` | Image preview with an interactive crop selection, aspect presets and normalized crop events | https://peruncs.com/webawesome/components/pcs-image-cropper/ |
+| `wa-pcs-data-grid` | Light-DOM responsive table that switches to cards, with selection, sort intent and busy state | https://peruncs.com/webawesome/components/pcs-data-grid/ |
 
 Each addition documents its attributes, properties, methods, events, slots and CSS parts. Additions use the same
 events and form conventions as Core, plus typed PerunCS events such as `wa-pcs-upload-progress`,
@@ -99,4 +99,4 @@ companion `webawesome-design` skill if installed.
 - [references/form-controls.md](references/form-controls.md): form association, submission and validation
 - [references/localization.md](references/localization.md): locales, translations, RTL and PerunCS labels
 - [references/themes.md](references/themes.md): themes, palettes, brand color and tokens
-- `references/components/`: one API reference per Core component (`references/components/<name>.md`); PerunCS component pages live at https://peruncs.github.io/webawesome/components/
+- `references/components/`: one API reference per Core component (`references/components/<name>.md`); PerunCS component pages live at https://peruncs.com/webawesome/components/

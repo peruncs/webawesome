@@ -43,13 +43,13 @@ import '@peruncs/webawesome/dist/components/pcs-combobox/pcs-combobox.js';
 
 | Element                | Purpose                                                                                                                  | Docs                                                                 |
 | ---------------------- | ------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------- |
-| `wa-pcs-combobox`      | Searchable single or multiple select over light-DOM `<option>` children, with optional custom values and option creation | <https://peruncs.github.io/webawesome/components/pcs-combobox/>      |
-| `wa-pcs-date-picker`   | Inline calendar for a single date or date range                                                                          | <https://peruncs.github.io/webawesome/components/pcs-date-picker/>   |
-| `wa-pcs-date-input`    | Form-associated date, date-time and date-range field with popup calendar, optional time controls and quick ranges        | <https://peruncs.github.io/webawesome/components/pcs-date-input/>    |
-| `wa-pcs-file-input`    | Form-associated file picker and drop target with accept, size and count validation                                       | <https://peruncs.github.io/webawesome/components/pcs-file-input/>    |
-| `wa-pcs-file-upload`   | Upload queue with progress, retry, cancel and host-supplied prepare/transport adapters                                   | <https://peruncs.github.io/webawesome/components/pcs-file-upload/>   |
-| `wa-pcs-image-cropper` | Image preview with an interactive crop selection and optional aspect presets                                             | <https://peruncs.github.io/webawesome/components/pcs-image-cropper/> |
-| `wa-pcs-data-grid`     | Light-DOM responsive table that switches between table and cards, with selection, sort intent and busy state             | <https://peruncs.github.io/webawesome/components/pcs-data-grid/>     |
+| `wa-pcs-combobox`      | Searchable single or multiple select over light-DOM `<option>` children, with optional custom values and option creation | <https://peruncs.com/webawesome/components/pcs-combobox/>      |
+| `wa-pcs-date-picker`   | Inline calendar for a single date or date range                                                                          | <https://peruncs.com/webawesome/components/pcs-date-picker/>   |
+| `wa-pcs-date-input`    | Form-associated date, date-time and date-range field with popup calendar, optional time controls and quick ranges        | <https://peruncs.com/webawesome/components/pcs-date-input/>    |
+| `wa-pcs-file-input`    | Form-associated file picker and drop target with accept, size and count validation                                       | <https://peruncs.com/webawesome/components/pcs-file-input/>    |
+| `wa-pcs-file-upload`   | Upload queue with progress, retry, cancel and host-supplied prepare/transport adapters                                   | <https://peruncs.com/webawesome/components/pcs-file-upload/>   |
+| `wa-pcs-image-cropper` | Image preview with an interactive crop selection and optional aspect presets                                             | <https://peruncs.com/webawesome/components/pcs-image-cropper/> |
+| `wa-pcs-data-grid`     | Light-DOM responsive table that switches between table and cards, with selection, sort intent and busy state             | <https://peruncs.com/webawesome/components/pcs-data-grid/>     |
 
 All Core components from `{{upstreamTag}}` ship unchanged (81 components). Pro components are not included.
 

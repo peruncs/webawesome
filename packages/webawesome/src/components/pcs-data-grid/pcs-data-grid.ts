@@ -43,7 +43,7 @@ const OBSERVED_ATTRIBUTES = [
  * @summary Data grids progressively enhance a light-DOM table with accessible semantics, responsive card and table
  *  layouts, row selection, sort intent and a busy lock. The table stays in the light DOM, so server-rendered markup and
  *  patched fragments keep working.
- * @documentation https://peruncs.github.io/webawesome/components/pcs-data-grid/
+ * @documentation https://peruncs.com/webawesome/components/pcs-data-grid/
  * @status experimental
  * @since 1.0
  *

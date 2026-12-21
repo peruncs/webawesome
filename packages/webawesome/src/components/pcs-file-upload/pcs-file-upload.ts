@@ -77,7 +77,7 @@ interface FocusedAction {
  * @summary File uploads queue picked or dropped files, prepare them with an optional host adapter, transfer them with
  *  XHR or a custom transport, and report per-item results and failures. Progress events come only from the active
  *  transport's `ctx.progress()` callback during transfer, not during preparation.
- * @documentation https://peruncs.github.io/webawesome/components/pcs-file-upload/
+ * @documentation https://peruncs.com/webawesome/components/pcs-file-upload/
  * @status experimental
  * @since 1.0
  *

@@ -10,7 +10,7 @@ export const CONFIG_KEYS = ['upstreamTag', 'upstreamSha', 'revision', 'component
 export const CONFIG_RELATIVE_PATH = 'peruncs/release.json';
 /** Web Awesome Core, whose release tags the fork merges. */
 export const UPSTREAM_URL = 'https://github.com/shoelace-style/webawesome.git';
-export const PAGES_BASE_URL = 'https://peruncs.github.io/webawesome';
+export const PAGES_BASE_URL = 'https://peruncs.com/webawesome';
 export const PACKAGE_NAME = '@peruncs/webawesome';
 export const GITHUB_REPO = 'peruncs/webawesome';
 export const REPO_URL = `https://github.com/${GITHUB_REPO}`;
@@ -131,7 +131,7 @@ export function canonicalComponentUrl(tagOrSlug) {
   return `${PAGES_BASE_URL}/components/${componentSlug(tagOrSlug)}/`;
 }
 
-/** Route map for the additions-only Pages site, rooted at https://peruncs.github.io/webawesome/. */
+/** Route map for the additions-only Pages site, rooted at https://peruncs.com/webawesome/. */
 /** Core's package manifest with the fork's identity: the name and version that the build and the package carry. */
 export function forkPackageIdentity(source, version) {
   return {

@@ -8,6 +8,15 @@ Core's changelog.
 
 ## Unreleased
 
+## 3.16.0-pcs.2 - 2026-12-21
+
+Based on Web Awesome Core v3.16.0.
+
+### Changed
+
+- The website and documentation moved to https://peruncs.com/webawesome/. The elements' documentation links, the
+  package metadata and the agent skills name that address.
+
 ## 3.16.0-pcs.1 - 2026-12-21
 
 Based on Web Awesome Core v3.16.0.
