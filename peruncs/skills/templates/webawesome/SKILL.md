@@ -12,7 +12,7 @@ metadata:
   version: "{{version}}"
   homepage: https://peruncs.github.io/webawesome/
   repository: https://github.com/peruncs/webawesome
-compatibility: Works in modern browsers. Requires no build tools when using the CDN. Works with bundlers like Webpack and Vite when installed via npm.
+compatibility: Works in modern browsers. Requires no build tools when using the CDN. Works with bundlers like Webpack and Vite when installed from the release archive.
 ---
 
 # PerunCS Web Awesome
@@ -23,10 +23,10 @@ are documented at https://peruncs.github.io/webawesome/.
 
 ## Setup
 
-Pin an exact version. Under SemVer prerelease rules, later upstream patches are not included by a range:
+With a bundler, install the archive of the GitHub release and pin it:
 
 ```sh
-npm install --save-exact @peruncs/webawesome@{{version}}
+npm install --save-exact https://github.com/peruncs/webawesome/releases/download/pcs-v{{version}}/peruncs-webawesome-{{version}}.tgz
 ```
 
 ```js
@@ -35,7 +35,7 @@ import '@peruncs/webawesome/dist/components/button/button.js';
 import '@peruncs/webawesome/dist/components/pcs-combobox/pcs-combobox.js';
 ```
 
-For the CDN, use explicit versioned filenames. Bare jsDelivr URLs never resolve prereleases:
+For the CDN, use the release's tag and the explicit loader filename:
 
 ```html
 <link rel="stylesheet" href="{{cdnRoot}}/styles/themes/default.css" />

@@ -1,11 +1,12 @@
-// Enforces the committed fork diff: only PCS-owned paths, fork workflows and registered upstream exceptions.
+// Enforces the committed fork diff: only PCS-owned paths, fork workflows and the fork's root README. Any Core file that the
+// fork adds to, changes, renames or deletes fails the check.
 import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
+import { CHANGELOG, changelogErrors } from './changelog.mjs';
 import {
-  ALLOWED_UPSTREAM_PATH,
   compareStrings,
   defaultRepoRoot,
   FORK_WORKFLOWS,
@@ -18,10 +19,11 @@ const INTERNAL_PATH_RE = /^packages\/webawesome\/src\/internal\/pcs\/.+/;
 const EVENT_PATH_RE = /^packages\/webawesome\/src\/events\/pcs-[a-z0-9-]+(?:\.test)?\.ts$/;
 const UTILITY_PATH_RE = /^packages\/webawesome\/src\/utilities\/pcs-[a-z0-9-]+(?:\.test)?\.ts$/;
 const PERUNCS_PATH_RE = /^peruncs\/.+/;
+/** The fork's own files at the repository root, where GitHub shows them next to Core's. */
+const FORK_ROOT_FILES = ['CHANGELOG-PERUNCS.md', 'README-PERUNCS.md'];
 
 /** Returns `{ allowed, reason }` for one repo-relative changed path. */
 export function classifyChangedPath(file, config = {}) {
-  const allowedUpstream = new Set(config.allowedUpstreamChanges ?? []);
   const normalized = file.replace(/^\.\//, '');
 
   if (normalized.startsWith('/') || normalized.split('/').includes('..')) {
@@ -48,12 +50,12 @@ export function classifyChangedPath(file, config = {}) {
     return { allowed: true, reason: 'fork-maintained peruncs tree' };
   }
 
-  if (FORK_WORKFLOWS.includes(normalized)) {
-    return { allowed: true, reason: 'fork workflow' };
+  if (FORK_ROOT_FILES.includes(normalized)) {
+    return { allowed: true, reason: 'fork root file' };
   }
 
-  if (allowedUpstream.has(normalized)) {
-    return { allowed: true, reason: 'registered upstream exception' };
+  if (FORK_WORKFLOWS.includes(normalized)) {
+    return { allowed: true, reason: 'fork workflow' };
   }
 
   return { allowed: false, reason: 'not an allowed fork path' };
@@ -78,10 +80,31 @@ function parseNameStatus(output) {
   return changes;
 }
 
+/** A folder on one developer's machine: the fork works from any checkout. */
+const MACHINE_PATH = /(?:\/Users|\/home)\/[\w.-]+\/|\b[A-Z]:\\Users\\/;
+
+/** `<path>:<line>: ...` for each fork file line that names a folder on a developer's machine. */
+export function machinePaths(files) {
+  const found = [];
+  for (const [file, text] of files) {
+    text.split('\n').forEach((line, index) => {
+      const match = MACHINE_PATH.exec(line);
+      if (match) found.push(`${file}:${index + 1}: names a folder on a developer's machine (${match[0]})`);
+    });
+  }
+  return found;
+}
+
+/** The fork only adds files: every change against the Core release is an addition (`A`) of a fork path. */
 export function checkChangedPaths(changes, config) {
   const errors = [];
 
   for (const change of changes) {
+    if (change.status !== 'A') {
+      errors.push(`${change.status} ${change.path}: the fork only adds files, and never changes a Core file`);
+      continue;
+    }
+
     const result = classifyChangedPath(change.path, config);
 
     if (!result.allowed) {
@@ -254,15 +277,6 @@ export function checkCollisions(repoRoot, config) {
     }
   }
 
-  // Allowed upstream exception must be a type-only bridge line; reject any other PCS reference.
-  const bridgeFile = path.join(repoRoot, ALLOWED_UPSTREAM_PATH);
-  if (existsSync(bridgeFile)) {
-    const lines = readFileSync(bridgeFile, 'utf8').split('\n');
-    const pcsLines = lines.filter(line => line.includes('pcs-') && line.trim());
-    const bad = pcsLines.filter(line => line.trim() !== "export type * from './pcs-events.js';");
-    for (const line of bad) errors.push(`${ALLOWED_UPSTREAM_PATH}: non-bridge PCS line: ${line.trim()}`);
-  }
-
   return errors;
 }
 
@@ -294,7 +308,8 @@ export function runCheckDiff(options = {}) {
   let changes = [];
 
   try {
-    const output = execFileSync('git', ['diff', '--name-status', `${baseSha}..HEAD`], {
+    // Without rename detection a renamed Core file shows as its deletion, which fails.
+    const output = execFileSync('git', ['diff', '--no-renames', '--name-status', `${baseSha}..HEAD`], {
       cwd: repoRoot,
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -305,7 +320,19 @@ export function runCheckDiff(options = {}) {
   }
 
   errors.push(...checkChangedPaths(changes, config));
+  const forkFiles = [...new Set(changes.filter(change => !change.status.startsWith('D')).map(change => change.path))]
+    .filter(file => /\.(?:[cm]?[jt]s|md|json|css|html|ya?ml|txt)$/.test(file) && existsSync(path.join(repoRoot, file)))
+    .map(file => [file, readFileSync(path.join(repoRoot, file), 'utf8')]);
+  errors.push(...machinePaths(forkFiles));
   errors.push(...checkCollisions(repoRoot, config));
+  if (version) {
+    const changelog = path.join(repoRoot, CHANGELOG);
+    errors.push(
+      ...(existsSync(changelog)
+        ? changelogErrors(readFileSync(changelog, 'utf8'), version)
+        : [`${CHANGELOG} is missing`]),
+    );
+  }
 
   if (errors.length === 0) {
     const count = changes.length;

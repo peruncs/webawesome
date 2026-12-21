@@ -1,6 +1,6 @@
 // Versions in text. Fork-owned files use placeholders. Files that the upstream build generates are rewritten instead,
 // because their source belongs to upstream.
-import { deriveVersion, PACKAGE_NAME, upstreamVersion } from './release-config.mjs';
+import { cdnRootOf, deriveVersion, PACKAGE_NAME, upstreamVersion } from './release-config.mjs';
 
 /** Replaces every `{{name}}`. An unknown name is an error, so no placeholder can reach a published file. */
 export function fillPlaceholders(text, values) {
@@ -22,7 +22,7 @@ export function releaseValues(config) {
     upstreamVersion: upstreamVersion(config),
     upstreamTag: config.upstreamTag,
     upstreamSha: config.upstreamSha,
-    cdnRoot: `https://cdn.jsdelivr.net/npm/${PACKAGE_NAME}@${version}/dist-cdn`,
+    cdnRoot: cdnRootOf(config),
   };
 }
 

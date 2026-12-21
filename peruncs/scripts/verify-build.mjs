@@ -5,7 +5,6 @@ import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
-  ALLOWED_UPSTREAM_PATH,
   canonicalComponentUrl,
   compareStrings,
   defaultRepoRoot,
@@ -156,7 +155,6 @@ export async function verifyBuild(options = {}) {
     checkGit: false,
     // A staged package or another tree may not contain the repo's src/components directory.
     checkComponentsDirs: existsSync(path.join(repoRoot, 'packages/webawesome/src/components')),
-    checkAllowedUpstream: existsSync(path.join(repoRoot, ALLOWED_UPSTREAM_PATH)),
   });
   errors.push(...validation.errors);
   version = validation.version;
@@ -282,6 +280,33 @@ export async function verifyBuild(options = {}) {
         if (description.length < 20) errors.push(`${label}/custom-elements.json: <${tag}> has no description`);
       }
       if (config.components.length === 0 && !allowEmptyComponents) errors.push('No components configured');
+    }
+
+    // The React wrappers import every `wa-*` event type from the event barrel, so it exports the fork's `wa-pcs-*` events
+    // too, each declared in an `events/pcs-*` module.
+    const eventsDir = path.join(dir, 'events');
+    if (cem && existsSync(path.join(eventsDir, 'events.d.ts'))) {
+      if (!readFileSync(path.join(eventsDir, 'events.d.ts'), 'utf8').includes("from './pcs-events.js'")) {
+        errors.push(
+          `${label}/events/events.d.ts does not export the fork's events; build with peruncs/scripts/build.mjs`,
+        );
+      }
+      const forkEventTypes = readdirSync(eventsDir)
+        .filter(file => /^pcs-.+\.d\.ts$/.test(file))
+        .map(file => readFileSync(path.join(eventsDir, file), 'utf8'))
+        .join('\n');
+      for (const mod of cem.modules ?? []) {
+        for (const decl of mod.declarations ?? []) {
+          if (!decl.tagName?.startsWith('wa-pcs-')) continue;
+          for (const event of decl.events ?? []) {
+            if (event.name?.startsWith('wa-pcs-') && !new RegExp(`\\b${event.eventName}\\b`).test(forkEventTypes)) {
+              errors.push(
+                `${label}/events declares no ${event.eventName}, which <${decl.tagName}> fires as ${event.name}`,
+              );
+            }
+          }
+        }
+      }
     }
 
     // Editor metadata must list every PCS tag.

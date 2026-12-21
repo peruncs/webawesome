@@ -22,7 +22,6 @@ function makeFixture() {
     upstreamSha: '0'.repeat(40),
     revision: 1,
     components: [TAG],
-    allowedUpstreamChanges: [],
   };
   const cem = {
     schemaVersion: '1.0.0',

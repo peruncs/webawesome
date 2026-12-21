@@ -1,17 +1,17 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { buildIdentityPackage } from './apply-build-identity.mjs';
 import { renderMarkdown } from './build-pages.mjs';
 import { undocumentedApi } from './cem-reference.mjs';
 import {
-  FORK_WORKFLOWS,
-  PACKAGE_NAME,
-  PAGES_BASE_URL,
   canonicalComponentUrl,
   defaultRepoRoot,
+  FORK_WORKFLOWS,
+  forkPackageIdentity,
+  PACKAGE_NAME,
+  PAGES_BASE_URL,
 } from './release-config.mjs';
 import { renderReleaseText, rewriteUpstreamText } from './release-text.mjs';
 import { rewriteMetadata } from './stage-release.mjs';
@@ -32,8 +32,8 @@ test('generated upstream text points to the fork and keeps Core docs links', () 
   assert.equal(
     once,
     [
-      `https://cdn.jsdelivr.net/npm/${PACKAGE_NAME}@${VERSION}/dist-cdn/styles/webawesome.css`,
-      `https://cdn.jsdelivr.net/npm/${PACKAGE_NAME}@${VERSION}/dist-cdn/webawesome.loader.js`,
+      `https://cdn.jsdelivr.net/gh/peruncs/webawesome@cdn-v${VERSION}/dist-cdn/styles/webawesome.css`,
+      `https://cdn.jsdelivr.net/gh/peruncs/webawesome@cdn-v${VERSION}/dist-cdn/webawesome.loader.js`,
       `npm install ${PACKAGE_NAME}`,
       'npm install @awesome.me/webawesome-pro',
       'https://webawesome.com/docs/components/input',
@@ -192,20 +192,27 @@ test('rewriteMetadata rewrites package identity and PCS docs links without touch
 
 test('check-diff allows fork trees and utility tests but rejects upstream paths', async () => {
   const { classifyChangedPath, checkChangedPaths } = await import('./check-diff.mjs');
-  const config = {
-    components: ['wa-pcs-combobox'],
-    allowedUpstreamChanges: ['packages/webawesome/src/events/events.ts'],
-  };
+  const config = { components: ['wa-pcs-combobox'] };
   assert.equal(classifyChangedPath('packages/webawesome/src/utilities/pcs-upload.test.ts', config).allowed, true);
   assert.equal(
     classifyChangedPath('packages/webawesome/src/components/pcs-combobox/pcs-combobox.ts', config).allowed,
     true,
   );
   assert.equal(classifyChangedPath('packages/webawesome/src/components/input/input.ts', config).allowed, false);
+  // No Core file is an exception, not even the event barrel that the fork's build extends while it runs.
+  assert.equal(classifyChangedPath('packages/webawesome/src/events/events.ts', config).allowed, false);
+  assert.equal(classifyChangedPath('README-PERUNCS.md', config).allowed, true);
+  assert.equal(classifyChangedPath('README.md', config).allowed, false);
   assert.deepEqual(
     checkChangedPaths([{ status: 'M', path: 'packages/webawesome/src/components/input/input.ts' }], config).length,
     1,
   );
+  // Only additions pass, also inside fork paths: a Core release may one day ship a file there.
+  const forkPath = 'packages/webawesome/src/components/pcs-combobox/pcs-combobox.ts';
+  assert.deepEqual(checkChangedPaths([{ status: 'A', path: forkPath }], config), []);
+  for (const status of ['M', 'D', 'T', 'R100']) {
+    assert.match(checkChangedPaths([{ status, path: forkPath }], config)[0], /only adds files/);
+  }
 });
 
 test('markdown hygiene rejects upstream PCS docs links and backslash-escaped Markdown', async () => {
@@ -224,7 +231,7 @@ test('temporary build identity keeps exports, runtime dependencies and build scr
     dependencies: { '@floating-ui/dom': '^1.6.0' },
     scripts: { build: 'node scripts/build.js' },
   };
-  const pkg = buildIdentityPackage(source, { components: ['wa-pcs-combobox'] }, '3.16.0-pcs.1');
+  const pkg = forkPackageIdentity(source, '3.16.0-pcs.1');
   assert.equal(pkg.name, PACKAGE_NAME);
   assert.equal(pkg.version, '3.16.0-pcs.1');
   assert.equal(pkg.homepage, `${PAGES_BASE_URL}/`);
@@ -279,12 +286,81 @@ test('fork workflows reference only existing fork-owned scripts', () => {
   }
 });
 
-test('toolchain validation accepts supported Node and npm versions', async () => {
-  const { validateToolchain } = await import('./check-toolchain.mjs');
-  assert.equal(validateToolchain('v26.0.0', '11.21.0').ok, true);
-  assert.equal(validateToolchain('v26.3.1', '12.2.0').ok, true);
-  assert.equal(validateToolchain('v26.0.0', '13.0.0').ok, true);
-  assert.equal(validateToolchain('v24.0.0', '12.2.0').ok, false);
-  assert.equal(validateToolchain('v26.0.0', '11.20.9').ok, false);
-  assert.equal(validateToolchain('v26.0.0', '12.1.9').ok, false);
+test('the build names the fork’s events in Core’s event barrel once, and refuses a barrel that already does', async () => {
+  const { withForkEvents, EVENT_EXPORT } = await import('./build.mjs');
+  const barrel = "export type * from './wa-show.js';\n";
+  assert.equal(withForkEvents(barrel), `${barrel}${EVENT_EXPORT}\n`);
+  assert.throws(() => withForkEvents(withForkEvents(barrel)), /already exports the fork's events/);
+});
+
+test('a failed build restores the manifest, the event barrel and the regenerated SSR entry', async () => {
+  const { build, EVENT_BARREL, EVENT_EXPORT, PACKAGE_MANIFEST } = await import('./build.mjs');
+  const root = mkdtempSync(path.join(os.tmpdir(), 'pcs-build-'));
+  const files = {
+    [PACKAGE_MANIFEST]: '{"name":"@awesome.me/webawesome","version":"3.16.0"}\n',
+    [EVENT_BARREL]: "export type * from './wa-show.js';\n",
+    'packages/webawesome/src/ssr/all.ts': '// Core\n',
+  };
+  try {
+    for (const [file, text] of Object.entries(files)) {
+      mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+      writeFileSync(path.join(root, file), text);
+    }
+    // The stand-in build checks what it sees, changes the SSR entry as Core's build does, and fails.
+    const script = `
+      const fs = require('node:fs');
+      const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+      const barrel = fs.readFileSync('src/events/events.ts', 'utf8');
+      fs.writeFileSync('src/ssr/all.ts', 'regenerated');
+      process.exit(pkg.name === '@peruncs/webawesome' && pkg.version === '3.16.0-pcs.0' && barrel.includes(${JSON.stringify(EVENT_EXPORT)}) ? 3 : 4);
+    `;
+    assert.throws(
+      () => build({ root, version: '3.16.0-pcs.0', command: [process.execPath, '-e', script] }),
+      /failed \(status 3\)/,
+    );
+    for (const [file, text] of Object.entries(files)) assert.equal(readFileSync(path.join(root, file), 'utf8'), text);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('check-diff finds fork lines that name a folder on a developer’s machine', async () => {
+  const { machinePaths } = await import('./check-diff.mjs');
+  const home = ['', 'Users', 'someone', 'webawesome'].join('/');
+  assert.deepEqual(
+    machinePaths([
+      ['README-PERUNCS.md', `Clone it.\nRun ${home}/peruncs/scripts/build.mjs.`],
+      ['peruncs/x.mjs', "const root = path.resolve(import.meta.dirname, '../..'); // /usr/local/bin"],
+    ]),
+    [`README-PERUNCS.md:2: names a folder on a developer's machine (${home.slice(0, -'webawesome'.length)})`],
+  );
+});
+
+test('an output folder with files that the script did not write is refused, and a flag without a folder too', async () => {
+  const { freshOutputDir } = await import('./cli.mjs');
+  const { spawnSync } = await import('node:child_process');
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'pcs-out-'));
+  try {
+    writeFileSync(path.join(dir, 'keep.txt'), 'not output');
+    assert.throws(() => freshOutputDir(dir, () => false), /did not write/);
+    assert.throws(() => freshOutputDir(' ', () => true), /output folder is missing/);
+    assert.equal(readFileSync(path.join(dir, 'keep.txt'), 'utf8'), 'not output');
+    // A flag without its folder stops the script before it touches anything.
+    for (const args of [['--out'], ['--out', '--check']]) {
+      const run = spawnSync(process.execPath, [path.join(import.meta.dirname, 'stage-release.mjs'), ...args], {
+        cwd: dir,
+        encoding: 'utf8',
+      });
+      assert.notEqual(run.status, 0);
+      assert.match(run.stderr, /--out needs a folder/);
+    }
+    assert.deepEqual(readdirSync(dir), ['keep.txt']);
+    // Earlier output is replaced, and a new folder is made.
+    freshOutputDir(dir, () => true);
+    assert.deepEqual(readdirSync(dir), []);
+    freshOutputDir(path.join(dir, 'new'), () => false);
+    assert.ok(existsSync(path.join(dir, 'new')));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

@@ -4,7 +4,8 @@ import process from 'node:process';
 import { parseArgs } from 'node:util';
 import { chromium } from 'playwright';
 import { runMain } from './cli.mjs';
-import { loadColdPage, serveFolder, summarize } from './cold-page.mjs';
+import { loadColdPage, summarize } from './cold-page.mjs';
+import { serveFolder } from './static-server.mjs';
 
 const CORE_TAGS = ['wa-button', 'wa-input', 'wa-select', 'wa-dialog', 'wa-icon'];
 

@@ -1,46 +1,5 @@
 // Opens a page with an empty cache and records what the browser really loaded from a dist-cdn folder or URL.
-import { existsSync, readFileSync, statSync } from 'node:fs';
-import { createServer } from 'node:http';
 import path from 'node:path';
-import { gzipSync } from 'node:zlib';
-
-const MIME = {
-  '.js': 'text/javascript; charset=utf-8',
-  '.css': 'text/css; charset=utf-8',
-  '.json': 'application/json; charset=utf-8',
-  '.svg': 'image/svg+xml',
-  '.wasm': 'application/wasm',
-  '.woff2': 'font/woff2',
-};
-
-/** Serves a folder on 127.0.0.1 with gzip, so that local transfer sizes are comparable with a CDN. */
-export async function serveFolder(folder) {
-  const root = path.resolve(folder);
-  const server = createServer((request, response) => {
-    const file = path.join(root, path.normalize(decodeURIComponent(new URL(request.url, 'http://local').pathname)));
-    const found = file.startsWith(`${root}${path.sep}`) && existsSync(file) && statSync(file).isFile();
-
-    if (!found) {
-      response.writeHead(404, { 'access-control-allow-origin': '*' }).end();
-      return;
-    }
-
-    const type = MIME[path.extname(file)] ?? 'application/octet-stream';
-    response
-      .writeHead(200, { 'content-type': type, 'content-encoding': 'gzip', 'access-control-allow-origin': '*' })
-      .end(gzipSync(readFileSync(file)));
-  });
-  await new Promise((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve));
-
-  return {
-    url: `http://127.0.0.1:${server.address().port}`,
-    close: () => {
-      server.closeAllConnections();
-
-      return new Promise(resolve => server.close(resolve));
-    },
-  };
-}
 
 /** The TypeScript sources that esbuild names in the comments of a built script. */
 function sourcesOf(script) {

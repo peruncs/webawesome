@@ -1,4 +1,4 @@
-/* Admin after grid cutover: Core top-level layers sit before the application layers. */
+/* Core imported as it is, with its layers named before the page's own layers. */
 @layer wa-native, wa-base, wa-utilities, wa-color-palette, wa-color-variant,
        wa-theme, wa-theme-dimension, wa-theme-overrides, layout, components, utils, app, theme;
 @import url('/dist-cdn/styles/themes/default.css');

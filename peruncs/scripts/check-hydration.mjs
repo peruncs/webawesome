@@ -1,31 +1,13 @@
 // Standalone Playwright SSR hydration check for all PerunCS component fixtures.
 import { existsSync, readFileSync } from 'node:fs';
-import { createServer } from 'node:http';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { chromium, firefox, webkit } from 'playwright';
 import { compareStrings, defaultRepoRoot, loadReleaseConfig } from './release-config.mjs';
+import { serve } from './static-server.mjs';
 
 const BROWSER_TYPES = { chromium, firefox, webkit };
-
-const MIME = {
-  '.js': 'text/javascript; charset=utf-8',
-  '.mjs': 'text/javascript; charset=utf-8',
-  '.css': 'text/css; charset=utf-8',
-  '.json': 'application/json; charset=utf-8',
-  '.html': 'text/html; charset=utf-8',
-  '.svg': 'image/svg+xml',
-  '.map': 'application/json; charset=utf-8',
-  '.d.ts': 'text/plain; charset=utf-8',
-  '.woff': 'font/woff',
-  '.woff2': 'font/woff2',
-  '.png': 'image/png',
-  '.jpg': 'image/jpeg',
-  '.gif': 'image/gif',
-  '.wasm': 'application/wasm',
-  '.txt': 'text/plain; charset=utf-8',
-};
 
 function withTimeout(promise, ms, label) {
   let timer;
@@ -33,54 +15,6 @@ function withTimeout(promise, ms, label) {
     timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms} ms`)), ms);
   });
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
-}
-
-function startStaticServer(cdnDir, pagesBySlug) {
-  return new Promise(resolve => {
-    const server = createServer((req, res) => {
-      try {
-        const url = new URL(req.url ?? '/', 'http://127.0.0.1');
-        if (url.pathname === '/favicon.ico') {
-          res.writeHead(204);
-          res.end();
-          return;
-        }
-        const fixtureMatch = url.pathname.match(/^\/__fixture\/([^/]+)\/$/);
-        if (fixtureMatch) {
-          const html = pagesBySlug.get(decodeURIComponent(fixtureMatch[1]));
-          if (!html) {
-            res.writeHead(404);
-            res.end('Not found');
-            return;
-          }
-          res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
-          res.end(html);
-          return;
-        }
-        if (url.pathname.startsWith('/dist-cdn/')) {
-          const rel = decodeURIComponent(url.pathname.slice('/dist-cdn/'.length));
-          const file = path.resolve(cdnDir, rel);
-          if (!file.startsWith(`${path.resolve(cdnDir)}${path.sep}`) || !existsSync(file)) {
-            res.writeHead(404);
-            res.end('Not found');
-            return;
-          }
-          res.writeHead(200, { 'content-type': MIME[path.extname(file)] ?? 'application/octet-stream' });
-          res.end(readFileSync(file));
-          return;
-        }
-        res.writeHead(404);
-        res.end('Not found');
-      } catch (error) {
-        res.writeHead(500);
-        res.end(String(error));
-      }
-    });
-    server.listen(0, '127.0.0.1', () => {
-      const address = server.address();
-      resolve({ server, url: `http://127.0.0.1:${address.port}` });
-    });
-  });
 }
 
 async function waitForHydration(page, tag, label) {
@@ -182,9 +116,11 @@ ${rendered}
     }
 
     if (pagesBySlug.size > 0) {
-      const started = await startStaticServer(cdnDir, pagesBySlug);
-      server = started.server;
-      baseUrl = started.url;
+      server = await serve({
+        folders: { '/dist-cdn/': cdnDir },
+        page: pathname => pagesBySlug.get(/^\/__fixture\/([^/]+)\/$/.exec(pathname)?.[1]),
+      });
+      baseUrl = server.url;
 
       for (const browserName of browsers) {
         const browser = await BROWSER_TYPES[browserName].launch({ headless: true });
@@ -258,7 +194,7 @@ ${rendered}
       }
     }
   } finally {
-    if (server) await new Promise(resolve => server.close(() => resolve()));
+    await server?.close();
   }
 
   return { ok: errors.length === 0, errors, results };

@@ -580,6 +580,7 @@ describe('wa-pcs-data-grid behavior', () => {
     await host.updateComplete;
     expect(tableOf(host).getAttribute('aria-busy')).to.equal('true');
     expect([bodyOf(host), headerOf(host), barOf(host)].map(part => part.inert)).to.deep.equal([true, true, true]);
+    await waitUntil(() => getComputedStyle(bodyOf(host)).opacity === '0.5', 'the rows dim while they wait');
 
     host.busy = false;
     await host.updateComplete;
@@ -738,10 +739,84 @@ describe('wa-pcs-data-grid behavior', () => {
     expect(document.activeElement, 'a different action').to.equal(document.body);
 
     button().focus();
+    await toggleBusy(() => {
+      bodyOf(host).rows[0].dataset.rowId = '9';
+    });
+    expect(document.activeElement, 'the same element now in the row of another record').to.equal(document.body);
+
+    button().focus();
+    await toggleBusy(() => {
+      button().textContent = 'Archive';
+    });
+    expect(document.activeElement, 'the same element now for another action').to.equal(document.body);
+
+    button().textContent = 'Edit';
+    button().setAttribute('data-action', 'edit');
+    button().focus();
+    await toggleBusy(() => button().setAttribute('aria-label', 'Edit order 9 in another language'));
+    expect(document.activeElement, 'a new label for the same stable action').to.equal(button());
+
+    headerOf(host).focus();
+    await toggleBusy(() => {});
+    expect(document.activeElement, 'a control outside the rows needs no row id').to.equal(headerOf(host));
+
+    for (const row of bodyOf(host).rows) {
+      row.removeAttribute('data-row-id');
+    }
+    button().focus();
+    await toggleBusy(() => {});
+    expect(document.activeElement, 'a row control without a row id').to.equal(document.body);
+
+    button().focus();
     const elsewhere = document.createElement('button');
     host.parentElement!.append(elsewhere);
     await toggleBusy(() => elsewhere.focus());
     expect(document.activeElement, 'focus that moved on').to.equal(elsewhere);
+  });
+
+  it('gives focus back only within its own rows, never to a nested grid with the same row ids', async () => {
+    const host = await render(html`
+      <wa-pcs-data-grid>
+        <table>
+          <tbody>
+            <tr data-row-id="1">
+              <td><button type="button" data-action="edit">Edit</button></td>
+            </tr>
+            <tr data-row-id="2">
+              <td>
+                <wa-pcs-data-grid>
+                  <table>
+                    <tbody>
+                      <tr data-row-id="1">
+                        <td><button type="button" data-action="edit">Edit</button></td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </wa-pcs-data-grid>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </wa-pcs-data-grid>
+    `);
+    const [outer, nested] = Array.from(host.querySelectorAll<HTMLButtonElement>('button'));
+    const toggleBusy = async (during: () => void) => {
+      host.busy = true;
+      await host.updateComplete;
+      during();
+      host.busy = false;
+      await host.updateComplete;
+    };
+
+    outer.focus();
+    await toggleBusy(() => bodyOf(host).rows[0].remove());
+    expect(document.activeElement, 'its own row left; the nested row of the same id is another record').to.equal(
+      document.body,
+    );
+
+    nested.focus();
+    await toggleBusy(() => {});
+    expect(document.activeElement, "a nested grid's control is not this grid's to give back").to.equal(document.body);
   });
 
   it('takes real keys in a row control only before and after it is busy', async () => {

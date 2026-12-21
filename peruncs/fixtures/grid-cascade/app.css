@@ -1,4 +1,4 @@
-/* Application layers shared by every grid cascade fixture shell. */
+/* The page's own layers, in every grid cascade case. */
 @layer layout, components, utils, app, theme;
 
 @layer layout {

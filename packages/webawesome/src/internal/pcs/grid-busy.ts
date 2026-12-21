@@ -1,5 +1,7 @@
 // The busy lock of a grid: makes its row controls inert and gives focus back to the same control afterwards.
 
+import { readGrid } from './grid-dom.js';
+
 /** Marks a part that a grid made inert, also in a copy of the part. Other inert parts belong to the page. */
 const INERT = 'data-grid-inert';
 
@@ -9,19 +11,29 @@ const owners = new WeakMap<HTMLElement, GridBusyLock>();
 interface HeldFocus {
   control: HTMLElement;
   rowId?: string;
+  /** In a body row: such a control is known only with its row's `data-row-id`. */
+  inRow: boolean;
   key: string;
 }
 
 const rowIdOf = (control: Element) => control.closest<HTMLElement>('[data-row-id]')?.dataset.rowId;
 
-/** How a user would know the control again, so a re-rendered copy matches and a different action does not. */
-const keyOf = (control: HTMLElement) =>
-  [
-    control.localName,
-    control.id,
-    control.getAttribute('name'),
-    control.getAttribute('aria-label') ?? control.textContent?.trim(),
-  ].join('\n');
+/** Whether `control` is the grid's own, not a control of a grid nested in one of its cells. */
+const belongsTo = (host: HTMLElement, control: Element) => control.closest(host.localName) === host;
+
+/** The attributes that name an action without words, so they hold across languages and re-renders. */
+const STABLE_ATTRIBUTES = ['id', 'name', 'data-action', 'data-value'];
+
+/**
+ * How a user would know the control again, so a re-rendered copy matches and a different action does not. The label
+ * tells apart only controls that have none of the stable attributes.
+ */
+function keyOf(control: HTMLElement): string {
+  const stable = STABLE_ATTRIBUTES.map(name => control.getAttribute(name) ?? '');
+  const label = stable.some(Boolean) ? '' : (control.getAttribute('aria-label') ?? control.textContent?.trim() ?? '');
+
+  return [control.localName, ...stable, label].join('\n');
+}
 
 /** Follows focus into shadow trees, because a host does not always pass `blur()` on. */
 function deepest(control: HTMLElement): HTMLElement {
@@ -57,7 +69,7 @@ export class GridBusyLock {
     }
 
     if (busy) {
-      this.lock(parts);
+      this.lock(host, parts);
       return;
     }
 
@@ -86,7 +98,7 @@ export class GridBusyLock {
     this.locked.add(part);
   }
 
-  private lock(parts: readonly HTMLElement[]): void {
+  private lock(host: HTMLElement, parts: readonly HTMLElement[]): void {
     this.unlock(part => !parts.includes(part));
 
     for (const part of parts) {
@@ -98,7 +110,10 @@ export class GridBusyLock {
       const active = root.activeElement as HTMLElement | null;
 
       if (active && part.contains(active)) {
-        this.held = { control: active, rowId: rowIdOf(active), key: keyOf(active) };
+        // A nested grid gives focus back to its own controls: this one cannot tell their records apart.
+        this.held = belongsTo(host, active)
+          ? { control: active, rowId: rowIdOf(active), inRow: active.closest('tbody') !== null, key: keyOf(active) }
+          : null;
         deepest(active).blur();
       }
 
@@ -132,18 +147,25 @@ export class GridBusyLock {
     }
   }
 
-  private findControl(host: HTMLElement, { control, rowId, key }: HeldFocus): HTMLElement | null {
+  private findControl(host: HTMLElement, { control, rowId, inRow, key }: HeldFocus): HTMLElement | null {
+    // Without a row id, a row may stand for another record after a re-render, even in the same element.
+    if (inRow && rowId === undefined) {
+      return null;
+    }
+
+    // A re-render may keep the element and change what it acts on.
     if (host.contains(control)) {
-      return rowIdOf(control) === rowId ? control : null;
+      return belongsTo(host, control) && rowIdOf(control) === rowId && keyOf(control) === key ? control : null;
     }
 
     if (rowId === undefined) {
       return null;
     }
 
-    const row = host.querySelector(`[data-row-id="${CSS.escape(rowId)}"]`);
+    // The record's row among the grid's own body rows: a nested grid may have a row with the same id.
+    const row = readGrid(host, false)?.records.find(record => record.id === rowId)?.row;
     const matches = Array.from(row?.querySelectorAll<HTMLElement>(control.localName) ?? []).filter(
-      candidate => keyOf(candidate) === key,
+      candidate => belongsTo(host, candidate) && keyOf(candidate) === key,
     );
 
     return matches.length === 1 ? matches[0] : null;

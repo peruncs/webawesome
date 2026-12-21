@@ -36,6 +36,11 @@ export default css`
         padding-block-end: var(--wa-space-s);
       }
 
+      /* What the busy lock made inert (row bodies, select-all, batch actions) dims, so the wait shows. */
+      [data-grid-inert] {
+        opacity: 0.5;
+      }
+
       &:state(has-selection) > [data-grid-actions] {
         display: flex;
         align-items: center;
@@ -197,6 +202,10 @@ export default css`
           }
         }
 
+        > tbody {
+          transition: opacity var(--wa-transition-fast);
+        }
+
         > tbody > tr {
           background-color: var(--row-bg, transparent);
           transition: background-color var(--wa-transition-fast);
@@ -226,6 +235,10 @@ export default css`
 
         @media (pointer: coarse) {
           --cell-padding-block: 0.85em;
+
+          wa-button::part(button) {
+            min-block-size: 2.75rem;
+          }
         }
       }
 

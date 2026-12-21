@@ -1,13 +1,14 @@
-// Loads the published (or a local) dist-cdn in Chromium: every component must work, and a page must pay only for the
+// Loads the released (or a local) dist-cdn in Chromium: every component must work, and a page must pay only for the
 // components that it uses.
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import { parseArgs } from 'node:util';
 import { chromium } from 'playwright';
 import { runMain } from './cli.mjs';
-import { loadColdPage, serveFolder, summarize } from './cold-page.mjs';
-import { componentSlug, defaultRepoRoot, deriveVersion, loadReleaseConfig, PACKAGE_NAME } from './release-config.mjs';
+import { loadColdPage, summarize } from './cold-page.mjs';
+import { cdnRootOf, componentSlug, defaultRepoRoot, loadReleaseConfig } from './release-config.mjs';
+import { serveFolder } from './static-server.mjs';
 
 const CORE_MARKUP = {
   'wa-input': '<wa-input label="Input"></wa-input>',
@@ -179,11 +180,9 @@ export async function smokeCdn({ baseUrl, components }) {
 await runMain(import.meta.url, async argv => {
   const { values } = parseArgs({
     args: argv,
-    options: { 'local-dir': { type: 'string' }, config: { type: 'string' } },
+    options: { 'local-dir': { type: 'string' } },
   });
-  const config = values.config
-    ? JSON.parse(readFileSync(values.config, 'utf8'))
-    : loadReleaseConfig(defaultRepoRoot()).config;
+  const { config } = loadReleaseConfig(defaultRepoRoot());
   const local = values['local-dir'];
 
   if (local && !existsSync(path.join(local, 'webawesome.loader.js'))) {
@@ -193,7 +192,7 @@ await runMain(import.meta.url, async argv => {
   const server = local ? await serveFolder(local) : null;
 
   try {
-    const baseUrl = server?.url ?? `https://cdn.jsdelivr.net/npm/${PACKAGE_NAME}@${deriveVersion(config)}/dist-cdn`;
+    const baseUrl = server?.url ?? cdnRootOf(config);
     const { errors, report } = await smokeCdn({ baseUrl, components: config.components });
     console.table(report);
     errors.forEach(error => console.error(error));

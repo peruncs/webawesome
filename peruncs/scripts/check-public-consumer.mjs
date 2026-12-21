@@ -2,26 +2,17 @@
 // synthetic custom transport uploader. Serves the fork fixture and built dist-cdn from 127.0.0.1 only.
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
-import { createServer } from 'node:http';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { startUploadServer } from '../fixtures/upload-server.mjs';
+import { serve } from './static-server.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, '../..');
 const FIXTURE_DIR = path.join(REPO_ROOT, 'peruncs/fixtures/public-consumer');
 const DEFAULT_DIST_DIR = path.join(REPO_ROOT, 'packages/webawesome/dist-cdn');
-const MIME = {
-  '.css': 'text/css; charset=utf-8',
-  '.html': 'text/html; charset=utf-8',
-  '.js': 'text/javascript; charset=utf-8',
-  '.json': 'application/json; charset=utf-8',
-  '.svg': 'image/svg+xml',
-  '.woff2': 'font/woff2',
-};
-
 function parseArgs(argv) {
   const args = { distDir: DEFAULT_DIST_DIR, json: false };
   for (let i = 0; i < argv.length; i++) {
@@ -35,46 +26,8 @@ function parseArgs(argv) {
 }
 
 function startFixtureServer(distDir, uploadUrl) {
-  const resolvedDist = path.resolve(distDir);
-  const resolvedFixtures = path.resolve(FIXTURE_DIR);
-  const html = readFileSync(path.join(resolvedFixtures, 'index.html'), 'utf8').replaceAll('__UPLOAD_URL__', uploadUrl);
-  const server = createServer((request, response) => {
-    const pathname = decodeURIComponent(new URL(request.url || '/', 'http://127.0.0.1').pathname);
-    let file = null;
-    if (pathname === '/' || pathname === '/index.html') {
-      response.writeHead(200, { 'Content-Type': MIME['.html'], 'Cache-Control': 'no-store' });
-      response.end(html);
-      return;
-    }
-    if (pathname.startsWith('/dist-cdn/')) {
-      file = path.resolve(resolvedDist, pathname.slice('/dist-cdn/'.length));
-      if (!file.startsWith(`${resolvedDist}${path.sep}`)) file = null;
-    }
-    if (!file || !existsSync(file)) {
-      response.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
-      response.end('Not found');
-      return;
-    }
-    response.writeHead(200, {
-      'Content-Type': MIME[path.extname(file)] ?? 'application/octet-stream',
-      'Cache-Control': 'no-store',
-    });
-    response.end(readFileSync(file));
-  });
-  return new Promise((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(0, '127.0.0.1', () => {
-      const address = server.address();
-      resolve({
-        url: `http://127.0.0.1:${address.port}`,
-        close: () =>
-          new Promise(done => {
-            server.closeAllConnections?.();
-            server.close(() => done());
-          }),
-      });
-    });
-  });
+  const html = readFileSync(path.join(FIXTURE_DIR, 'index.html'), 'utf8').replaceAll('__UPLOAD_URL__', uploadUrl);
+  return serve({ folders: { '/dist-cdn/': distDir }, page: pathname => (pathname === '/' ? html : undefined) });
 }
 
 async function addUploadFile(page, selector, filename, content) {
@@ -112,7 +65,7 @@ async function main() {
     return 0;
   }
   if (!existsSync(path.join(args.distDir, 'webawesome.loader.js'))) {
-    throw new Error(`Built dist-cdn directory not found at ${args.distDir}; run npm run build first`);
+    throw new Error(`Built dist-cdn directory not found at ${args.distDir}; run node peruncs/scripts/build.mjs first`);
   }
   const uploadServer = await startUploadServer();
   const server = await startFixtureServer(args.distDir, uploadServer.url);

@@ -1,5 +1,5 @@
-// Runs the fork's own tests, or with `TESTS=core` a few of Core's, with Core's Web Test Runner settings. `BROWSERS` names
-// the browsers, Chromium by default:
+// Runs the fork's own tests with Core's Web Test Runner settings. The fork changes no Core file, so it never runs Core's
+// tests. `BROWSERS` names the browsers, Chromium by default:
 //   BROWSERS=chromium,webkit npx web-test-runner --config ../../peruncs/scripts/wtr.config.mjs
 import { playwrightLauncher } from '@web/test-runner-playwright';
 import { globSync } from 'node:fs';
@@ -8,24 +8,18 @@ import path from 'node:path';
 import process from 'node:process';
 import baseConfig from '../../packages/webawesome/web-test-runner.config.js';
 
-// The Core parts that the fork's components are built on.
-const CORE_TESTS = ['dialog', 'form', 'icon', 'input', 'popup', 'select', 'select-lifecycle', 'webawesome-element'];
-
 const nameOf = file => path.basename(file, '.test.ts');
 // The files are listed here and not taken from Core's settings, so a change there cannot drop tests unnoticed.
-const all = globSync('src/**/*.test.ts', { cwd: path.join(import.meta.dirname, '../../packages/webawesome') }).sort();
-const wantsCore = process.env.TESTS === 'core';
-const files = all.filter(file =>
-  /\/pcs[-/]/.test(file) ? !wantsCore : wantsCore && CORE_TESTS.includes(nameOf(file)),
-);
+const files = globSync('src/**/*.test.ts', { cwd: path.join(import.meta.dirname, '../../packages/webawesome') })
+  .filter(file => /\/pcs[-/]/.test(file))
+  .sort();
 const names = files.map(nameOf);
-const missing = wantsCore ? CORE_TESTS.filter(name => !names.includes(name)) : [];
 
-if (files.length === 0 || missing.length > 0 || new Set(names).size !== names.length) {
-  throw new Error(`Found no tests, a name twice, or not these tests: ${missing.join(', ')}\n${files.join('\n')}`);
+if (files.length === 0 || new Set(names).size !== names.length) {
+  throw new Error(`Found no tests, or a name twice:\n${files.join('\n')}`);
 }
 
-console.log(`${files.length} test files${wantsCore ? ' of Core' : ''}`);
+console.log(`${files.length} test files`);
 
 const concurrency = Math.max(Math.floor(availableParallelism() / 3), 1);
 // With `files` and `groups` together the runner would run every test twice, so a whole run takes the files alone.

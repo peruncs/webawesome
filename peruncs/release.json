@@ -1,7 +1,7 @@
 {
   "upstreamTag": "v3.16.0",
   "upstreamSha": "3702c1d678887e8b7a40fd693714dd251f21fa7b",
-  "revision": 1,
+  "revision": 0,
   "components": [
     "wa-pcs-combobox",
     "wa-pcs-data-grid",
@@ -10,6 +10,5 @@
     "wa-pcs-file-input",
     "wa-pcs-file-upload",
     "wa-pcs-image-cropper"
-  ],
-  "allowedUpstreamChanges": ["packages/webawesome/src/events/events.ts"]
+  ]
 }

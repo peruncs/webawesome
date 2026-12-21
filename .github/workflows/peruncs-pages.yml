@@ -1,16 +1,18 @@
+# Deploys the documentation site of a published release. Run it by hand to deploy again; it refuses a release that is
+# not the newest, so the site never goes back to an older version.
 name: PerunCS Pages
 
 on:
   workflow_call:
     inputs:
       version:
-        description: Exact published version to deploy
+        description: Exact released version to deploy
         required: true
         type: string
   workflow_dispatch:
     inputs:
       version:
-        description: Exact published version to deploy
+        description: Exact released version to deploy
         required: true
         type: string
 
@@ -27,7 +29,7 @@ jobs:
   deploy:
     name: Check the release and deploy Pages
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 15
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
@@ -40,26 +42,26 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 26.x
-          registry-url: https://registry.npmjs.org
       - uses: actions/configure-pages@v5
       - name: Resolve the release from its tag
         id: identity
-        run: node peruncs/scripts/release-identity.mjs --version "$VERSION" --config-out "$RUNNER_TEMP/assets/release.json"
-      - name: Check the saved assets and npm
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node peruncs/scripts/release-identity.mjs --version "$VERSION"
+      - name: Download the site of the release
         env:
           TAG: ${{ steps.identity.outputs.tag }}
-          COMMIT: ${{ steps.identity.outputs.commit }}
+          NEWEST: ${{ steps.identity.outputs.newest }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          ASSETS="$RUNNER_TEMP/assets"
-          gh release download "$TAG" --dir "$ASSETS" --pattern candidate.tgz --pattern pages.tar.gz --pattern evidence.json
-          node peruncs/scripts/release-evidence.mjs verify --dir "$ASSETS" --config "$ASSETS/release.json" --commit "$COMMIT"
-          node peruncs/scripts/registry-state.mjs wait --version "$VERSION" --evidence "$ASSETS/evidence.json" \
-            --config "$ASSETS/release.json"
-          node peruncs/scripts/promotion-policy.mjs require-latest --version "$VERSION"
+          if [ "$NEWEST" != true ]; then
+            echo "$TAG is not the newest release" >&2
+            exit 1
+          fi
+          gh release download "$TAG" --dir "$RUNNER_TEMP/assets" --pattern pages.tar.gz
           mkdir -p "$RUNNER_TEMP/site"
-          tar -C "$RUNNER_TEMP/site" -xzf "$ASSETS/pages.tar.gz"
+          tar -C "$RUNNER_TEMP/site" -xzf "$RUNNER_TEMP/assets/pages.tar.gz"
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3
         with:
