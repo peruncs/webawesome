@@ -8,6 +8,10 @@ Core's changelog.
 
 ## Unreleased
 
+### Fixed
+
+- Rerunning a failed site deployment works: each attempt uploads the site under its own artifact name.
+
 ## 3.16.0-pcs.2 - 2026-12-21
 
 Based on Web Awesome Core v3.16.0.
