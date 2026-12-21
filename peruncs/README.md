@@ -9,7 +9,6 @@ Load the CDN build the way Core recommends. The autoloader defines each element,
 appears in the page:
 
 ```html
-<link rel="stylesheet" href="{{cdnRoot}}/styles/themes/default.css" />
 <link rel="stylesheet" href="{{cdnRoot}}/styles/webawesome.css" />
 <script type="module" src="{{cdnRoot}}/webawesome.loader.js"></script>
 ```

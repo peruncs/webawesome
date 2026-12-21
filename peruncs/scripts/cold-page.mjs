@@ -105,8 +105,10 @@ export async function loadColdPage(browser, { baseUrl, html, tags = [], inspect 
         responses.map(response => response.url()),
         loads,
       );
-    const unmeasured = () =>
-      responses.map(response => response.url()).filter((url, index) => sizes()[index] === undefined);
+    const unmeasured = () => {
+      const measured = sizes();
+      return responses.filter((_, index) => measured[index] === undefined).map(response => response.url());
+    };
 
     for (let tries = 0; tries < 40 && unmeasured().length > 0; tries += 1) {
       await page.waitForTimeout(50);

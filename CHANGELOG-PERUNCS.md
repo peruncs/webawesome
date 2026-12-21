@@ -8,6 +8,17 @@ Core's changelog.
 
 ## Unreleased
 
+## 3.16.0-pcs.1 - 2026-12-21
+
+Based on Web Awesome Core v3.16.0.
+
+### Fixed
+
+- The documentation site's theme switch now applies the Awesome and Shoelace themes to the page, not only their
+  stylesheets.
+- The installation examples load `styles/webawesome.css` alone. It already imports the default theme, so linking
+  `styles/themes/default.css` as well loaded the theme twice.
+
 ## 3.16.0-pcs.0 - 2026-12-21
 
 The first release, based on Web Awesome Core v3.16.0. It adds seven elements and changes nothing in Core.
