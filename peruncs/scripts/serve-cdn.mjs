@@ -11,7 +11,7 @@ await runMain(import.meta.url, async argv => {
     throw new Error('Usage: serve-cdn.mjs --dir DIST_CDN [--port PORT]');
   }
 
-  const server = await serveFolder(values.dir, Number(values.port ?? 8787));
+  const server = await serveFolder(values.dir, { port: Number(values.port ?? 8787), cache: false });
   console.log(`CDN root: ${server.url}`);
   process.once('SIGINT', () => server.close().then(() => process.exit(0)));
   process.once('SIGTERM', () => server.close().then(() => process.exit(0)));

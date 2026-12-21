@@ -42,8 +42,8 @@ pages with Core elements only load the same code as a pristine Core build (`comp
    published one becomes the latest release.
 4. **Pages** deploys the site when that answer was the newest.
 
-`peruncs-pages.yml` deploys the site of a published release again when run by hand with its version. It refuses a
-release when a newer one is published. A newer tag whose release failed does not count.
+`peruncs-pages.yml` deploys the site of a published release again when run by hand with its version. It deploys only
+the release that GitHub marks as the latest, so the release workflow alone decides which release owns the site.
 
 The upgrade script, `upgrade.mjs`, fetches only the commit of Core's release tag, merges it without committing, and
 sets `release.json`. Merging keeps Core's history, which `check-diff.mjs` compares against; a rebase or a squash would

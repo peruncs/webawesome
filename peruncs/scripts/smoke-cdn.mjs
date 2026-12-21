@@ -59,7 +59,7 @@ function inspectPage() {
 
   return {
     icon: Boolean(document.querySelector('wa-icon').shadowRoot.querySelector('svg')),
-    styles: [...document.styleSheets].every(sheet => sheet.cssRules.length > 0) && document.styleSheets.length === 2,
+    styles: [...document.styleSheets].every(sheet => sheet.cssRules.length > 0) && document.styleSheets.length === 1,
     grid: grid.selectedIds.join() === '1' && grid.querySelector('td:last-child').dataset.label === 'Name',
   };
 }
@@ -133,9 +133,8 @@ export async function smokeCdn({ baseUrl, components }) {
 
   try {
     const everything = await load('all components', [...Object.keys(CORE_MARKUP), ...components], {
-      styles: ['themes/default.css', 'webawesome.css']
-        .map(file => `<link rel="stylesheet" href="${baseUrl}/styles/${file}" crossorigin>`)
-        .join(''),
+      // webawesome.css imports the default theme, as Core documents it.
+      styles: `<link rel="stylesheet" href="${baseUrl}/styles/webawesome.css" crossorigin>`,
       inspect: page => page.evaluate(inspectPage),
     });
 

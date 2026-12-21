@@ -38,10 +38,15 @@ function fileIn(folder, relative) {
 /**
  * Serves on 127.0.0.1 and resolves to `{ url, close }`. `folders` maps URL prefixes such as `/dist-cdn/` to folders;
  * `page(pathname)` returns the HTML of a path, or undefined. `gzip` compresses each file, so transfer sizes compare with a
- * CDN's. Every response allows any origin, since module scripts from another origin need CORS, and is never cached.
+ * CDN's. Every response allows any origin, since module scripts from another origin need CORS. `cache` lets the browser
+ * keep files as jsDelivr does, so a stylesheet that several others import loads once; without it nothing is cached, so
+ * a rebuild always shows.
  */
-export async function serve({ folders = {}, page = () => undefined, gzip = false, port = 0 }) {
-  const headers = { 'access-control-allow-origin': '*', 'cache-control': 'no-store' };
+export async function serve({ folders = {}, page = () => undefined, gzip = false, port = 0, cache = false }) {
+  const headers = {
+    'access-control-allow-origin': '*',
+    'cache-control': cache ? 'public, max-age=31536000, immutable' : 'no-store',
+  };
   const server = createServer((request, response) => {
     try {
       respond(request, response);
@@ -82,5 +87,6 @@ export async function serve({ folders = {}, page = () => undefined, gzip = false
   };
 }
 
-/** Serves one folder at the root, compressed like a CDN. */
-export const serveFolder = (folder, port = 0) => serve({ folders: { '/': folder }, gzip: true, port });
+/** Serves one folder at the root, compressed and cached like a CDN; `cache: false` for a build that changes. */
+export const serveFolder = (folder, { port = 0, cache = true } = {}) =>
+  serve({ folders: { '/': folder }, gzip: true, port, cache });

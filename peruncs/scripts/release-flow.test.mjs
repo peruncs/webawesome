@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { commitCdnTree, missingCdnFiles, waitForCdn } from './cdn-release.mjs';
-import { hasUnnamedCode } from './cold-page.mjs';
+import { hasUnnamedCode, summarize, transferSizes } from './cold-page.mjs';
 import { compareSummaries } from './compare-cdn.mjs';
 import { compareCore, CORE_MODULES } from './compare-core.mjs';
 import { assertSameContents, collectReleaseAssets, fileDigests, inventoryErrors } from './release-artifacts.mjs';
@@ -13,6 +13,7 @@ import { compareReleaseVersions, isNewestRelease } from './release-config.mjs';
 import {
   expectedRevision,
   isLatestRelease,
+  latestReleaseTag,
   publishedReleaseTags,
   resolveReleaseIdentity,
 } from './release-identity.mjs';
@@ -236,6 +237,19 @@ test('a release comes from the head of a release branch, in revision order, with
 
   // Pages deploy a released version by its tag, whatever the branch holds now.
   assert.equal(resolveReleaseIdentity({ ...run, version: '3.16.0-pcs.0' }).commit, first);
+  // Pages own the site only for the release that GitHub marks as the latest, also when run from main.
+  assert.equal(
+    resolveReleaseIdentity({ ...run, version: '3.16.0-pcs.0', latestTag: 'pcs-v3.16.0-pcs.0' }).newest,
+    true,
+  );
+  assert.equal(
+    resolveReleaseIdentity({ ...run, version: '3.16.0-pcs.0', latestTag: 'pcs-v3.16.0-pcs.1' }).newest,
+    false,
+  );
+  assert.equal(
+    latestReleaseTag(() => 'pcs-v3.16.0-pcs.1\n'),
+    'pcs-v3.16.0-pcs.1',
+  );
   assert.throws(() => resolveReleaseIdentity({ ...run, version: '3.16.0-pcs.9' }), /not a release tag/);
 
   // A maintenance branch releases its own Core line only.
@@ -336,14 +350,34 @@ test('the browser comparison reports PerunCS code, changed modules and growth', 
     styleBytes: 500,
     transferBytes: 800,
     sources: ['src/components/icon/icon.ts', 'src/internal/watch.ts'],
+    urls: ['webawesome.loader.js', 'styles/webawesome.css'],
   };
   assert.deepEqual(compareSummaries('page', core, core), []);
   const errors = compareSummaries('page', core, {
     ...core,
     styleBytes: 501,
     sources: ['src/components/icon/icon.ts', 'src/internal/pcs/labels.ts', 'src/internal/slot.ts'],
+    urls: [...core.urls, 'styles/themes/default.css', 'styles/themes/default.css', 'chunks/a.js'],
   });
-  assert.equal(errors.length, 4);
   assert.match(errors.join('\n'), /PerunCS code: src\/internal\/pcs\/labels\.ts/);
+  assert.match(errors.join('\n'), /styleBytes grew from 500 to 501/);
+  // A failure names what was requested, so its cause shows: other files, or one file loaded twice.
+  assert.match(errors.join('\n'), /page: only the fork requests: styles\/themes\/default\.css, chunks\/a\.js/);
+  assert.match(errors.join('\n'), /page: the fork requests twice: styles\/themes\/default\.css/);
+  assert.equal(errors.length, 6);
   assert.equal(compareSummaries('page', { ...core, sources: [] }, { ...core, sources: [] }).length, 1);
+});
+
+test('a URL that loads twice keeps the transfer size of each load', () => {
+  const loads = [
+    { url: 'a.css', bytes: 300 },
+    { url: 'b.js', bytes: 50 },
+    { url: 'a.css', bytes: 120 },
+  ];
+  assert.deepEqual(transferSizes(['a.css', 'b.js', 'a.css'], loads), [300, 50, 120]);
+  assert.deepEqual(transferSizes(['a.css', 'a.css', 'a.css'], loads), [300, 120, undefined]);
+  assert.equal(
+    summarize([{ url: 'a.css', type: 'css', decodedBytes: 9, transferBytes: 300, sources: [] }]).urls[0],
+    'a.css',
+  );
 });

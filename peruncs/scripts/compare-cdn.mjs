@@ -15,7 +15,6 @@ const loaderPage = base => `<!doctype html><html lang="en"><head>
 
 // A translated page, because the translations are modules of their own.
 const corePage = base => `<!doctype html><html lang="de"><head>
-  <link rel="stylesheet" href="${base}/styles/themes/default.css">
   <link rel="stylesheet" href="${base}/styles/webawesome.css">
   <script type="module">
     import { registerIconLibrary } from '${base}/webawesome.loader.js';
@@ -67,6 +66,20 @@ export function compareSummaries(name, core, fork) {
   for (const [measure, growth] of Object.entries(ALLOWED_GROWTH)) {
     if (fork[measure] > core[measure] * growth) {
       errors.push(`${name}: ${measure} grew from ${core[measure]} to ${fork[measure]}`);
+    }
+  }
+
+  if (errors.length > 0) {
+    // What was requested, so a failure shows its cause: other files, or one file loaded twice.
+    const twice = urls => [...new Set(urls.filter((url, index) => urls.indexOf(url) !== index))];
+    const only = (one, other) => [...new Set(one.filter(url => !other.includes(url)))];
+    for (const [label, urls] of [
+      ['only the fork requests', only(fork.urls, core.urls)],
+      ['only Core requests', only(core.urls, fork.urls)],
+      ['Core requests twice', twice(core.urls)],
+      ['the fork requests twice', twice(fork.urls)],
+    ]) {
+      if (urls.length > 0) errors.push(`${name}: ${label}: ${list(urls)}`);
     }
   }
 

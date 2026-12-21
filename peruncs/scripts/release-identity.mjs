@@ -1,7 +1,8 @@
 // Decides which release a workflow run is about.
 // - The release workflow, started by hand on `main` or `maintenance/vX.Y`, releases that branch's checked-out commit:
 //   the version comes from its `release.json`, and the run makes the source tag `pcs-v<version>` itself.
-// - The Pages workflow names a released version, and gets the release of that tag.
+// - The Pages workflow names a released version, and gets the release of that tag; it is the newest only when GitHub
+//   marks it as the latest release, the one decision of which release owns the site.
 // - With `--newest <version>`, whether that version becomes the latest release, asked again right before the
 //   GitHub Release is made: a rerun of an older release must not become the latest after a newer one was published.
 import { execFileSync } from 'node:child_process';
@@ -49,6 +50,7 @@ export function resolveReleaseIdentity({
   refName,
   version = '',
   publishedTags = [],
+  latestTag = null,
   repoRoot = defaultRepoRoot(),
   fetch = true,
 }) {
@@ -117,7 +119,7 @@ export function resolveReleaseIdentity({
 
   // Pages show the newest release only; a fix on a maintenance branch leaves them as they are. Only published releases
   // count: a newer source tag whose release failed must not keep the site of the last good one from being deployed.
-  const newest = isLatestRelease({ refName, version: validation.version, publishedTags });
+  const newest = version ? tag === latestTag : isLatestRelease({ refName, version: validation.version, publishedTags });
 
   return { version: validation.version, tag, cdnTag: deriveCdnTag(config), commit, newest };
 }
@@ -128,6 +130,11 @@ export function resolveReleaseIdentity({
  */
 export function isLatestRelease({ refName, version, publishedTags }) {
   return refName === 'main' && isNewestRelease(version, publishedTags);
+}
+
+/** The tag of the release that GitHub marks as the latest. A failed lookup throws. */
+export function latestReleaseTag(run = (command, args) => execFileSync(command, args, { encoding: 'utf8' })) {
+  return run('gh', ['release', 'view', '--json', 'tagName', '--jq', '.tagName']).trim();
 }
 
 /**
@@ -172,7 +179,8 @@ await runMain(import.meta.url, argv => {
       refType: process.env.GITHUB_REF_TYPE,
       refName: process.env.GITHUB_REF_NAME,
       version: values.version,
-      publishedTags: publishedReleaseTags(),
+      publishedTags: values.version ? [] : publishedReleaseTags(),
+      latestTag: values.version ? latestReleaseTag() : null,
     }),
   );
 });
