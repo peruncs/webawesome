@@ -678,7 +678,7 @@ export async function checkStagedRelease(options = {}) {
       const coreDecls = declarations.filter(d => !String(d.tagName ?? '').startsWith('wa-pcs-'));
       for (const decl of coreDecls) {
         const doc = String(decl.documentation ?? '');
-        if (doc.includes('peruncs.github.io')) {
+        if (doc.includes(PAGES_BASE_URL)) {
           errors.push(`${tree}/custom-elements.json rewrote Core docs URL for <${decl.tagName}>`);
         }
       }
@@ -697,7 +697,7 @@ export async function checkStagedRelease(options = {}) {
         if (tags.includes(element.name) && element['doc-url'] !== canonicalComponentUrl(element.name)) {
           errors.push(`${tree}/web-types.json <${element.name}> doc-url is not canonical`);
         }
-        if (!tags.includes(element.name) && String(element['doc-url'] ?? '').includes('peruncs.github.io')) {
+        if (!tags.includes(element.name) && String(element['doc-url'] ?? '').includes(PAGES_BASE_URL)) {
           errors.push(`${tree}/web-types.json rewrote Core doc-url for <${element.name}>`);
         }
       }
@@ -709,7 +709,7 @@ export async function checkStagedRelease(options = {}) {
         if (tags.includes(entry.name) && entry.url !== canonicalComponentUrl(entry.name)) {
           errors.push(`${tree}/vscode.html-custom-data.json <${entry.name}> url is not canonical`);
         }
-        if (!tags.includes(entry.name) && String(entry.url ?? '').includes('peruncs.github.io')) {
+        if (!tags.includes(entry.name) && String(entry.url ?? '').includes(PAGES_BASE_URL)) {
           errors.push(`${tree}/vscode.html-custom-data.json rewrote Core url for <${entry.name}>`);
         }
       }

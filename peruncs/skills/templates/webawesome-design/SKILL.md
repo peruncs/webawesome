@@ -12,7 +12,7 @@ license: MIT
 metadata:
   author: PerunCS
   version: "{{version}}"
-  homepage: https://peruncs.github.io/webawesome/
+  homepage: https://peruncs.com/webawesome/
   repository: https://github.com/peruncs/webawesome
 compatibility: Works in modern browsers. Requires no build tools when using the CDN. Works with bundlers like Webpack and Vite when installed from the release archive.
 ---

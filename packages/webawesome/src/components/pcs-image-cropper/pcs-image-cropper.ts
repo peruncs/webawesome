@@ -58,7 +58,7 @@ const parseRatio = (value: unknown): number | 'free' => {
 /**
  * @summary Image croppers show an image preview with an interactive crop selection and optional aspect ratio presets.
  *  The host owns any dialog, dismissal and focus return.
- * @documentation https://peruncs.github.io/webawesome/components/pcs-image-cropper/
+ * @documentation https://peruncs.com/webawesome/components/pcs-image-cropper/
  * @status experimental
  * @since 1.0
  *

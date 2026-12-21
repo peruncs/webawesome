@@ -28,7 +28,7 @@ const handlesClick = (node: EventTarget) =>
 /**
  * @summary File inputs let users choose files with a native picker or drop them on a target. Both paths apply the
  *  same accept, size and count validation and submit files with native forms.
- * @documentation https://peruncs.github.io/webawesome/components/pcs-file-input/
+ * @documentation https://peruncs.com/webawesome/components/pcs-file-input/
  * @status experimental
  * @since 1.0
  *

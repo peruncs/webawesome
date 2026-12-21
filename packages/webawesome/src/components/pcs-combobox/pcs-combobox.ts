@@ -32,7 +32,7 @@ const keepFocus = (event: Event) => event.preventDefault();
 /**
  * @summary Comboboxes pair a text field with a popup listbox, so users can filter and pick one or more options. They can
  *  also accept text that matches no option, or create a new option from it.
- * @documentation https://peruncs.github.io/webawesome/components/pcs-combobox/
+ * @documentation https://peruncs.com/webawesome/components/pcs-combobox/
  * @status experimental
  * @since 1.0
  *

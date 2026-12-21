@@ -49,7 +49,7 @@ const PAGES = {
 /**
  * @summary Date pickers show an inline calendar for choosing one day or a range of days. They follow the language for
  *  month names, week starts and text direction, and support full keyboard movement.
- * @documentation https://peruncs.github.io/webawesome/components/pcs-date-picker/
+ * @documentation https://peruncs.com/webawesome/components/pcs-date-picker/
  * @status experimental
  * @since 1.0
  *

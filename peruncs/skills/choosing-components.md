@@ -231,7 +231,7 @@ accessible.
 ## PerunCS additions
 
 The PerunCS fork adds seven `wa-pcs-*` elements. Each is documented on the fork Pages site:
-https://peruncs.github.io/webawesome/
+https://peruncs.com/webawesome/
 
 | You need… | Use |
 | --- | --- |

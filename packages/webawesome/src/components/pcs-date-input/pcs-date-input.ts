@@ -61,7 +61,7 @@ const keepFocus = (event: Event) => event.preventDefault();
 /**
  * @summary Date inputs let users type or paste a date, a date with a time, or a range of dates, or choose it from a
  *  popup calendar. They submit ISO values and follow the language for formats and names.
- * @documentation https://peruncs.github.io/webawesome/components/pcs-date-input/
+ * @documentation https://peruncs.com/webawesome/components/pcs-date-input/
  * @status experimental
  * @since 1.0
  *

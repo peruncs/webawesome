@@ -36,10 +36,10 @@ import '@peruncs/webawesome/dist/components/pcs-combobox/pcs-combobox.js';
   retry, cancellation, queue methods and host-supplied prepare and transport adapters.
 - `wa-pcs-image-cropper` — image preview, interactive crop selection, aspect presets and normalized crop events.
 - `createImagePrepare()` — optional upload preparation adapter for crop, resize and WebP/AVIF encoding in a module
-  worker; see the [uploader guide](https://peruncs.github.io/webawesome/components/pcs-file-upload/#preparing-images).
+  worker; see the [uploader guide](https://peruncs.com/webawesome/components/pcs-file-upload/#preparing-images).
 - `wa-pcs-data-grid` — light-DOM responsive table that switches between table and cards.
 
-Documentation: <https://peruncs.github.io/webawesome/>
+Documentation: <https://peruncs.com/webawesome/>
 
 ## Compatibility
 
