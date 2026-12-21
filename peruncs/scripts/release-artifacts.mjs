@@ -1,7 +1,17 @@
-// Packs the release candidate once and keeps its digests, so every later step can prove that it handles the same bytes.
+// Packs the release candidate once and keeps its digest, so every later step can prove that it handles the same bytes.
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync } from 'node:fs';
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 import { parseArgs } from 'node:util';
@@ -10,18 +20,13 @@ import { runMain, writeOutputs } from './cli.mjs';
 export const CANDIDATE_FILE = 'candidate.tgz';
 export const PAGES_FILE = 'pages.tar.gz';
 
-/** The SHA-256 of a file and the integrity value that npm publishes for it, or null when there is no such file. */
+/** The SHA-256 of a file, or null when there is no such file. */
 export function fileDigests(file) {
   if (!existsSync(file)) {
     return null;
   }
 
-  const bytes = readFileSync(file);
-
-  return {
-    sha256: createHash('sha256').update(bytes).digest('hex'),
-    npmIntegrity: `sha512-${createHash('sha512').update(bytes).digest('base64')}`,
-  };
+  return { sha256: createHash('sha256').update(readFileSync(file)).digest('hex') };
 }
 
 /** Fails unless the file is exactly the one that was packed and tested. */
@@ -83,12 +88,60 @@ export function collectReleaseAssets({ candidate, sha256, pages, out }) {
   execFileSync('tar', ['-C', pages, '-czf', path.join(out, PAGES_FILE), '.']);
 }
 
+/** The files of a `.tgz` archive, each with its SHA-256. */
+function archiveContents(file) {
+  const dir = mkdtempSync(path.join(tmpdir(), 'pcs-archive-'));
+
+  try {
+    execFileSync('tar', ['-C', dir, '-xzf', file]);
+    return new Map(
+      filesIn(dir)
+        .sort()
+        .map(name => [
+          name,
+          createHash('sha256')
+            .update(readFileSync(path.join(dir, name)))
+            .digest('hex'),
+        ]),
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/**
+ * How the files in the archive `actual` differ from those in `expected`. Archives of the same files differ in their
+ * bytes when they are packed again, for example in file times, so only the files and their contents count.
+ */
+export function contentDifferences(expected, actual) {
+  const wanted = archiveContents(expected);
+  const found = archiveContents(actual);
+
+  return [
+    ...[...wanted.keys()].filter(name => !found.has(name)).map(name => `${name} is missing`),
+    ...[...found.keys()].filter(name => !wanted.has(name)).map(name => `${name} is not in the verified files`),
+    ...[...wanted]
+      .filter(([name, digest]) => found.has(name) && found.get(name) !== digest)
+      .map(([name]) => `${name} differs`),
+  ];
+}
+
+/** Fails unless the archive `actual` holds exactly the files of `expected`. */
+export function assertSameContents(expected, actual) {
+  const differences = contentDifferences(expected, actual);
+
+  if (differences.length > 0) {
+    const shown = differences.slice(0, 20).join('\n  ');
+    throw new Error(`${actual} does not hold the verified files of ${expected}:\n  ${shown}`);
+  }
+}
+
 await runMain(import.meta.url, argv => {
   const { positionals, values } = parseArgs({
     args: argv,
     allowPositionals: true,
     options: Object.fromEntries(
-      ['stage', 'out', 'candidate', 'sha256', 'pages'].map(name => [name, { type: 'string' }]),
+      ['stage', 'out', 'candidate', 'sha256', 'pages', 'expected', 'actual'].map(name => [name, { type: 'string' }]),
     ),
   });
 
@@ -98,10 +151,12 @@ await runMain(import.meta.url, argv => {
     assertCandidate(values.candidate, values.sha256);
   } else if (positionals[0] === 'collect' && values.candidate && values.pages && values.out) {
     collectReleaseAssets(values);
+  } else if (positionals[0] === 'same' && values.expected && values.actual) {
+    assertSameContents(values.expected, values.actual);
   } else {
     console.error(
       'Usage: release-artifacts.mjs pack --stage DIR --out DIR | check --candidate FILE --sha256 HEX | ' +
-        'collect --candidate FILE --sha256 HEX --pages DIR --out DIR',
+        'collect --candidate FILE --sha256 HEX --pages DIR --out DIR | same --expected FILE --actual FILE',
     );
     process.exitCode = 1;
   }

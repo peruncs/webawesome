@@ -39,7 +39,6 @@ export type { WaMutationEvent } from './mutation.js';
 export type { WaOptionsErrorEvent } from './options-error.js';
 export type { WaOptionsRequestEvent } from './options-request.js';
 export type { WaPageChangeEvent } from './page-change.js';
-export type * from './pcs-events.js';
 export type { WaContentChangeEvent } from './random-content-change.js';
 export type { WaRemoveEvent } from './remove.js';
 export type { WaRepositionEvent } from './reposition.js';

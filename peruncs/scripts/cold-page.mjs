@@ -1,46 +1,5 @@
 // Opens a page with an empty cache and records what the browser really loaded from a dist-cdn folder or URL.
-import { existsSync, readFileSync, statSync } from 'node:fs';
-import { createServer } from 'node:http';
 import path from 'node:path';
-import { gzipSync } from 'node:zlib';
-
-const MIME = {
-  '.js': 'text/javascript; charset=utf-8',
-  '.css': 'text/css; charset=utf-8',
-  '.json': 'application/json; charset=utf-8',
-  '.svg': 'image/svg+xml',
-  '.wasm': 'application/wasm',
-  '.woff2': 'font/woff2',
-};
-
-/** Serves a folder on 127.0.0.1 with gzip, so that local transfer sizes are comparable with a CDN. */
-export async function serveFolder(folder) {
-  const root = path.resolve(folder);
-  const server = createServer((request, response) => {
-    const file = path.join(root, path.normalize(decodeURIComponent(new URL(request.url, 'http://local').pathname)));
-    const found = file.startsWith(`${root}${path.sep}`) && existsSync(file) && statSync(file).isFile();
-
-    if (!found) {
-      response.writeHead(404, { 'access-control-allow-origin': '*' }).end();
-      return;
-    }
-
-    const type = MIME[path.extname(file)] ?? 'application/octet-stream';
-    response
-      .writeHead(200, { 'content-type': type, 'content-encoding': 'gzip', 'access-control-allow-origin': '*' })
-      .end(gzipSync(readFileSync(file)));
-  });
-  await new Promise((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve));
-
-  return {
-    url: `http://127.0.0.1:${server.address().port}`,
-    close: () => {
-      server.closeAllConnections();
-
-      return new Promise(resolve => server.close(resolve));
-    },
-  };
-}
 
 /** The TypeScript sources that esbuild names in the comments of a built script. */
 function sourcesOf(script) {
@@ -66,11 +25,22 @@ export function hasUnnamedCode(script) {
 
 const sum = (entries, key) => entries.reduce((total, entry) => total + entry[key], 0);
 
-/** Totals for a list of recorded requests. */
+/**
+ * The transfer size of each response, in order. A URL that loads twice has a size for each load, so the sizes are
+ * paired by order within each URL; a response that has none yet gets undefined.
+ */
+export function transferSizes(urls, loads) {
+  const queues = new Map();
+  for (const { url, bytes } of loads) queues.set(url, [...(queues.get(url) ?? []), bytes]);
+  return urls.map(url => queues.get(url)?.shift());
+}
+
+/** Totals for a list of recorded requests, with each request's URL. */
 export function summarize(entries) {
   const scripts = entries.filter(entry => entry.type === 'js');
 
   return {
+    urls: entries.map(entry => entry.url),
     requests: entries.length,
     scriptBytes: sum(scripts, 'decodedBytes'),
     styleBytes: sum(
@@ -90,7 +60,7 @@ export async function loadColdPage(browser, { baseUrl, html, tags = [], inspect 
   const context = await browser.newContext();
   const errors = [];
   const responses = [];
-  const encoded = new Map();
+  const loads = [];
 
   try {
     const page = await context.newPage();
@@ -98,7 +68,9 @@ export async function loadColdPage(browser, { baseUrl, html, tags = [], inspect 
     const urls = new Map();
     await cdp.send('Network.enable');
     cdp.on('Network.responseReceived', event => urls.set(event.requestId, event.response.url));
-    cdp.on('Network.loadingFinished', event => encoded.set(urls.get(event.requestId), event.encodedDataLength));
+    cdp.on('Network.loadingFinished', event =>
+      loads.push({ url: urls.get(event.requestId), bytes: event.encodedDataLength }),
+    );
     page.on('pageerror', error => errors.push(`page error: ${error.message}`));
     page.on('console', message => {
       if (message.type() === 'error') errors.push(`console error: ${message.text()}`);
@@ -128,7 +100,13 @@ export async function loadColdPage(browser, { baseUrl, html, tags = [], inspect 
     const inspected = await inspect(page);
     const entries = [];
     // The browser reports the size of a response after the response itself.
-    const unmeasured = () => responses.map(response => response.url()).filter(url => !encoded.has(url));
+    const sizes = () =>
+      transferSizes(
+        responses.map(response => response.url()),
+        loads,
+      );
+    const unmeasured = () =>
+      responses.map(response => response.url()).filter((url, index) => sizes()[index] === undefined);
 
     for (let tries = 0; tries < 40 && unmeasured().length > 0; tries += 1) {
       await page.waitForTimeout(50);
@@ -136,7 +114,9 @@ export async function loadColdPage(browser, { baseUrl, html, tags = [], inspect 
 
     errors.push(...unmeasured().map(url => `no transfer size: ${url}`));
 
-    for (const response of responses) {
+    const measured = sizes();
+
+    for (const [index, response] of responses.entries()) {
       const body = await response.body();
       const url = response.url().slice(baseUrl.length + 1);
       const type = path.extname(new URL(response.url()).pathname).slice(1);
@@ -150,7 +130,7 @@ export async function loadColdPage(browser, { baseUrl, html, tags = [], inspect 
         url,
         type,
         decodedBytes: body.length,
-        transferBytes: encoded.get(response.url()) ?? 0,
+        transferBytes: measured[index] ?? 0,
         sources: sourcesOf(script),
       });
     }

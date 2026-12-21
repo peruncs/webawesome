@@ -185,8 +185,8 @@ export default css`
   @media (pointer: coarse) {
     .toggle,
     .step {
-      min-block-size: 2.75em;
-      min-inline-size: 2.75em;
+      min-block-size: max(2.75em, 2.75rem);
+      min-inline-size: max(2.75em, 2.75rem);
     }
   }
 

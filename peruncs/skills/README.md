@@ -58,7 +58,7 @@ removes a top-level reference entry.
 - When a Core release adds an equivalent component, retire the PerunCS element: remove its directory and helpers, remove
   its rows from `choosing-components.md`, regenerate manifests, SSR and React outputs, and verify no stale imports or
   references remain.
-- Never copy Pro content, private TourBiz assets or internal endpoints into this directory. Staged skills, `llms.txt`
+- Never copy Pro content, an application's private assets or internal endpoints into this directory. Staged skills, `llms.txt`
   and Pages output must contain no Pro or Cloudsmith authentication instructions.
 - Keep each `SKILL.md` under 500 lines and 24 KiB, each reference under 100 KiB, and every line under 2,000 characters.
   Use relative links only to files that exist in the staged `references/` tree; link to files, never directories; do not

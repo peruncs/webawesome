@@ -1,34 +1,33 @@
-// Playwright Chromium acceptance check for the wa-pcs-data-grid CSS cascade in every documented shell.
-// Serves the fork fixtures and built dist-cdn locally on 127.0.0.1, so it needs no external network.
+// Playwright Chromium check of the wa-pcs-data-grid CSS cascade, for each way a page can load Core's styles.
+// Serves the fixture and the built dist-cdn on 127.0.0.1, so it needs no network.
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
-import { createServer } from 'node:http';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
+import { serve } from './static-server.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, '../..');
 const FIXTURE_DIR = path.join(REPO_ROOT, 'peruncs/fixtures/grid-cascade');
 const DEFAULT_DIST_DIR = path.join(REPO_ROOT, 'packages/webawesome/dist-cdn');
-const SHELLS = ['standard', 'storefront', 'admin-after'];
-const MIME = {
-  '.css': 'text/css; charset=utf-8',
-  '.html': 'text/html; charset=utf-8',
-  '.js': 'text/javascript; charset=utf-8',
-  '.json': 'application/json; charset=utf-8',
-  '.mjs': 'text/javascript; charset=utf-8',
-  '.svg': 'image/svg+xml',
-  '.woff2': 'font/woff2',
+/** The stylesheets of each case; every case adds the page's own layers (`app.css`) last. */
+const CASES = {
+  core: ['/dist-cdn/styles/themes/default.css', '/dist-cdn/styles/webawesome.css'],
+  'theme-and-utilities': ['/dist-cdn/styles/themes/default.css', '/dist-cdn/styles/utilities.css'],
+  'app-layers': ['/grid-cascade/app-layers.css'],
+  // Core in a layer of the page's own puts the grid's rules above the page's layers and Core's utilities: this case
+  // must fail the override and utility checks, which shows that they can fail.
+  'wrapped-layer': ['/grid-cascade/wrapped-layer.css'],
 };
-
+const EXPECTED_FAILURE = 'wrapped-layer';
 function parseArgs(argv) {
   const args = { distDir: DEFAULT_DIST_DIR, json: false, shell: null };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === '--dist-dir') args.distDir = path.resolve(argv[++i] ?? '');
-    else if (arg === '--shell') args.shell = argv[++i] ?? null;
+    else if (arg === '--case') args.shell = argv[++i] ?? null;
     else if (arg === '--json') args.json = true;
     else if (arg === '--help' || arg === '-h') args.help = true;
     else throw new Error(`Unknown argument: ${arg}`);
@@ -37,50 +36,17 @@ function parseArgs(argv) {
 }
 
 function startFixtureServer(distDir) {
-  const resolvedDist = path.resolve(distDir);
-  const resolvedFixtures = path.resolve(FIXTURE_DIR);
-  const server = createServer((request, response) => {
-    const pathname = decodeURIComponent(new URL(request.url || '/', 'http://127.0.0.1').pathname);
-    let file = null;
-    if (pathname.startsWith('/dist-cdn/')) {
-      file = path.resolve(resolvedDist, pathname.slice('/dist-cdn/'.length));
-      if (!file.startsWith(`${resolvedDist}${path.sep}`)) file = null;
-    } else if (pathname.startsWith('/grid-cascade/')) {
-      const rel = pathname.slice('/grid-cascade/'.length) || 'standard.html';
-      file = path.resolve(resolvedFixtures, rel);
-      if (!file.startsWith(`${resolvedFixtures}${path.sep}`)) file = null;
-    } else if (pathname === '/') {
-      response.writeHead(302, { Location: '/grid-cascade/standard.html' });
-      response.end();
-      return;
-    }
-    if (!file || !existsSync(file)) {
-      response.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
-      response.end('Not found');
-      return;
-    }
-    const ext = path.extname(file);
-    response.writeHead(200, {
-      'Content-Type': MIME[ext] ?? 'application/octet-stream',
-      'Cache-Control': 'no-store',
-    });
-    response.end(readFileSync(file));
-  });
-  return new Promise((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(0, '127.0.0.1', () => {
-      const address = server.address();
-      const port = typeof address === 'object' && address ? address.port : 0;
-      resolve({
-        url: `http://127.0.0.1:${port}`,
-        close: () =>
-          new Promise(done => {
-            server.closeAllConnections?.();
-            server.close(() => done());
-          }),
-      });
-    });
-  });
+  const grid = readFileSync(path.join(FIXTURE_DIR, 'grid.html'), 'utf8');
+  const page = pathname => {
+    const styles = CASES[/^\/grid-cascade\/([a-z-]+)\.html$/.exec(pathname)?.[1]];
+    return styles
+      ? grid.replace(
+          '<!-- styles -->',
+          [...styles, '/grid-cascade/app.css'].map(href => `<link rel="stylesheet" href="${href}" />`).join('\n    '),
+        )
+      : undefined;
+  };
+  return serve({ folders: { '/dist-cdn/': distDir, '/grid-cascade/': FIXTURE_DIR }, page });
 }
 
 async function collectMetrics(page) {
@@ -377,9 +343,9 @@ function evaluateShell(shell, metrics) {
     `plain table cell padding (${plain.cellPaddingTop} ${plain.cellPaddingLeft}) must differ from grid cell padding`,
   );
   const plainFontSize = Number.parseFloat(plain.cellFontSize);
-  if (shell === 'storefront') {
+  if (shell === 'theme-and-utilities') {
     const baseline = metrics.uaBaseline;
-    check(baseline !== null, 'storefront: UA baseline table missing');
+    check(baseline !== null, 'theme-and-utilities: UA baseline table missing');
     near(plain.cellPaddingTop, Number.parseFloat(baseline.cellPaddingTop), 0.1, 'plain table UA padding-top');
     near(plain.cellPaddingLeft, Number.parseFloat(baseline.cellPaddingLeft), 0.1, 'plain table UA padding-left');
     check(
@@ -432,7 +398,7 @@ async function checkShell(browser, baseUrl, shell) {
     await page.waitForTimeout(50);
     const metrics = await collectMetrics(page);
     const failures = evaluateShell(shell, metrics);
-    if (shell !== 'admin-before') {
+    if (shell !== EXPECTED_FAILURE) {
       // The card table must switch back to the table layout when the container widens.
       await page.evaluate(() => {
         document.querySelector('.narrow-shell').style.inlineSize = '720px';
@@ -454,21 +420,23 @@ async function checkShell(browser, baseUrl, shell) {
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   if (args.help) {
-    console.log('Usage: node peruncs/scripts/check-grid-cascade.mjs [--dist-dir DIR] [--shell NAME] [--json]');
+    console.log(
+      `Usage: node peruncs/scripts/check-grid-cascade.mjs [--dist-dir DIR] [--case ${Object.keys(CASES).join('|')}] [--json]`,
+    );
     return 0;
   }
   if (!existsSync(path.join(args.distDir, 'webawesome.loader.js'))) {
-    throw new Error(`Built dist-cdn directory not found at ${args.distDir}; run npm run build first`);
+    throw new Error(`Built dist-cdn directory not found at ${args.distDir}; run node peruncs/scripts/build.mjs first`);
   }
   const server = await startFixtureServer(args.distDir);
   const browser = await chromium.launch({ headless: true });
   const results = [];
   let failed = false;
   try {
-    const shells = args.shell ? [args.shell] : [...SHELLS, 'admin-before'];
+    const shells = args.shell ? [args.shell] : Object.keys(CASES);
     for (const shell of shells) {
       const result = await checkShell(browser, server.url, shell);
-      const isExpectedFailure = shell === 'admin-before';
+      const isExpectedFailure = shell === EXPECTED_FAILURE;
       const observedFailure = result.failures.length > 0;
       const shellOk = result.errors.length === 0 && (isExpectedFailure ? observedFailure : !observedFailure);
       if (!shellOk) failed = true;
@@ -494,7 +462,7 @@ async function main() {
       } else {
         console.error(`Grid cascade FAILED: ${result.shell}`);
         if (result.expectedFailure && !result.observedFailure) {
-          console.error('  admin-before unexpectedly passed every cascade check');
+          console.error(`  ${EXPECTED_FAILURE} unexpectedly passed every cascade check`);
         }
         for (const error of result.errors) console.error(`  error: ${error}`);
         for (const failure of result.failures) console.error(`  - ${failure}`);

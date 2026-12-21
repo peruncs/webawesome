@@ -1,116 +1,117 @@
 # Releasing `@peruncs/webawesome`
 
+[README-PERUNCS.md](../README-PERUNCS.md) has the commands of a release and an upgrade. This page explains the
+workflows behind them, how a failed run recovers, and further checks.
+
 The release identity is in `peruncs/release.json`: `upstreamTag`, `upstreamSha` and `revision`. The version is
-`<upstreamVersion>-pcs.<revision>` and the tag is `pcs-v<version>`. Change `revision` before each release. Fork
-documents take these values through placeholders such as `{{version}}`. Only `## Changelog` sections name versions.
+`<upstreamVersion>-pcs.<revision>`. `upstreamTag` is always a final Core release. Core's tags stay in Core's
+repository: the verify workflow clones `upstreamTag` from Core and checks that it is `upstreamSha`, and the fork only
+needs that commit in its history.
 
-The workflows hold permissions, environments and artifacts. The decisions are in `peruncs/scripts`:
+| Tag | Commit | Made by |
+| --- | --- | --- |
+| `pcs-v<version>` | The released source commit on `main` or `maintenance/vX.Y` | The release workflow |
+| `cdn-v<version>` | A commit without a parent that holds only the built `dist-cdn` and the license files | The release workflow |
 
-| Script | Decides |
+`dist-cdn` has Core's layout, so the autoloader finds Core and `wa-pcs-*` elements the same way and loads each one only
+when it appears. jsDelivr serves a GitHub ref only up to 50 MB and only committed files. `main` is larger and ignores
+its build output, so the files get their own commit. A bundler installs the archive of the GitHub release instead.
+
+## The workflows
+
+The workflows hold permissions and artifacts. The decisions are in `peruncs/scripts`.
+
+`peruncs-verify.yml` runs on pull requests, on pushes to `main` and `maintenance/vX.Y`, and inside a release. It checks
+that the fork only adds files to the pinned Core release (`check-diff.mjs`), builds once with `build.mjs`, tests the
+fork's elements in Chromium, Firefox and WebKit, packs the candidate and tests it in a clean project, and checks that
+pages with Core elements only load the same code as a pristine Core build (`compare-cdn.mjs`, `compare-core.mjs`).
+
+`peruncs-release.yml` runs when started by hand on a branch. Its jobs:
+
+1. **Identity** (`release-identity.mjs`) reads the version from the checked-out commit. It refuses a branch other
+   than `main` or `maintenance/vX.Y`, a maintenance branch whose Core line is not `upstreamTag`'s, a version whose tag
+   is on another commit, a revision that is not the next one, and a changelog that cannot give the release notes. The
+   next revision is 0 for the first release on a Core release, else one more than the highest `pcs-v` tag on that
+   Core. A tag whose release failed counts, since tags never move.
+2. **Verify** runs `peruncs-verify.yml` on the commit, which builds and packs the candidate once.
+3. **Publish** tags the commit `pcs-v<version>`, commits the candidate's `dist-cdn` as `cdn-v<version>`
+   (`cdn-release.mjs`), waits until jsDelivr lists the loader, the styles and every component so no early 404 is
+   cached, loads the real CDN URLs in a browser (`smoke-cdn.mjs`), and publishes the GitHub Release with the package
+   archive, the site and the changelog entry as its notes (`changelog.mjs --notes`). Right before that it asks which
+   releases are published (`release-identity.mjs --newest`): only a release from `main` that is newer than every
+   published one becomes the latest release.
+4. **Pages** deploys the site when that answer was the newest.
+
+`peruncs-pages.yml` deploys the site of a published release again when run by hand with its version. It deploys only
+the release that GitHub marks as the latest, so the release workflow alone decides which release owns the site.
+
+The upgrade script, `upgrade.mjs`, fetches only the commit of Core's release tag, merges it without committing, and
+sets `release.json`. Merging keeps Core's history, which `check-diff.mjs` compares against; a rebase or a squash would
+lose it.
+
+## Recovery
+
+A revision is used once its source tag exists: the next release on that Core must then have the next revision.
+
+| Where the run stopped | What to do |
 | --- | --- |
-| `release-identity.mjs` | Which release a tag stands for |
-| `release-artifacts.mjs` | How the candidate is packed, checked and collected |
-| `release-evidence.mjs` | Whether saved assets are the verified ones |
-| `registry-state.mjs` | What npm and jsDelivr hold |
-| `promotion-policy.mjs` | Whether `latest` moves |
+| The identity check or verification | Fix the cause in a pull request, and release the same revision again |
+| After the source tag, for a passing reason such as the network | Rerun the failed jobs |
+| After the source tag, because the tagged commit is wrong | Fix it, raise `revision`, and release again |
+| Pages only | Run `peruncs-pages.yml` with the version |
 
-## Release flow
+A rerun of the failed jobs accepts what an earlier attempt finished:
 
-1. **Verify.** A pushed `pcs-v*` tag runs `peruncs-verify.yml`, the same checks as for `main`. It packs `candidate.tgz` once. All package checks use
-   that archive: a clean consumer, hydration, the grid cascade, the local CDN smoke test, the documentation site and the
-   comparison with Core.
-   The comparison loads one page in a browser from a pristine Core build and from the fork.
-2. **Prepare.** The job checks that the version is free on npm. It creates a draft GitHub Release with `candidate.tgz`,
-   `pages.tar.gz` and `evidence.json`. The evidence holds the commit, the mode, the digests, the npm integrity and the
-   value of `latest` at that time.
-3. **Publish.** In `oidc` mode the workflow publishes the saved archive with the dist-tag `candidate`. In `bootstrap`
-   mode the workflow stops after the draft. A maintainer checks the integrity, publishes with 2FA and resumes the
-   workflow:
-
-   ```sh
-   npm publish ./candidate.tgz --access public --tag candidate
-   ```
-
-4. **Check the CDN.** The workflow waits until npm has the exact integrity and jsDelivr lists the needed files. Then it
-   runs the browser smoke test.
-5. **Promote.** The job reads `latest` again and compares versions:
-   - `latest` is this version: nothing changes.
-   - `latest` is newer: it stays, and Pages are not deployed.
-   - `latest` is older: in `oidc` mode the job moves it. In `bootstrap` mode the maintainer moves it with 2FA before
-     approving the `release` environment.
-
-   ```sh
-   npm dist-tag add "@peruncs/webawesome@${VERSION}" latest
-   ```
-
-6. **Release and Pages.** The draft becomes public. Pages are deployed only when `latest` is this version.
-
-A registry error always stops the job. A missing package counts as a first release only in `bootstrap` mode.
-
-## Resume
-
-Run `peruncs-release.yml` by hand with the exact version. The workflow takes the identity from the tag and from the
-`release.json` in the tagged commit, so it works after `revision` changed on `main`. The tagged commit must be on
-`main` or on a branch such as `maintenance/v3.16`. The saved assets must match their evidence.
-
-- **Version on npm with the saved integrity:** publication is skipped and the flow continues.
-- **Version on npm with another integrity:** the run stops.
-- **Version not on npm:** `oidc` mode publishes the saved archive. `bootstrap` mode waits for the maintainer.
-- **Draft with missing assets:** delete it with `gh release delete "$TAG" --yes` and rerun the tag. Never edit the
-  assets of a draft.
-- **Published candidate fails a check:** do not promote it and do not reuse its version. Fix the defect and increment
-  `revision`.
-- **Pages failed:** run `peruncs-pages.yml` with the version. It checks the tag, the evidence, npm and `latest`.
-
-## npm trusted publisher
-
-Configure the trusted publisher of `@peruncs/webawesome` before the first `oidc` release:
-
-- Repository `peruncs/webawesome`, workflow `peruncs-release.yml`, environment `release`
-- Permission to publish and to run `npm dist-tag`
-
-Without the dist-tag permission the promotion fails after a successful publication. Move `latest` by hand with 2FA and
-rerun the job.
+- A source tag on the run's commit is kept; one on another commit stops the run.
+- A CDN tag with the same files is kept; one with other files stops the run, since a published tag never changes.
+- A draft release that an interrupted attempt left behind is deleted and published again from the run's files.
+- A published release never changes. A file that it lacks is added from the run's verified files, and a file whose
+  contents differ stops the run.
+- Whether the release becomes the latest one is decided again, so an older release that finishes after a newer one
+  stays behind it.
 
 ## Repository settings
 
-- The `release` environment exists and has required reviewers.
-- `PCS_NPM_MODE` is `bootstrap` for the first release and `oidc` afterwards.
-- The inherited workflows `claude.yml` and `release.yml` are disabled. The first reacts to comments with write
-  permissions. The second publishes releases for upstream `v2.*` and `v3.*` tags.
+Set once, when the fork is created:
+
+- Actions may write contents, so the release job can push tags and create the release.
+- The workflows inherited from Core are disabled: `claude.yml` reacts to comments with write permissions, and
+  `release.yml` publishes Core releases. `gh workflow disable claude.yml && gh workflow disable release.yml`.
 
 ## Local checks
 
-Run the component tests from `packages/webawesome` after a build. `BROWSERS` is `chromium` by default, and
-`--group pcs-combobox` runs one file:
+`node peruncs/scripts/build.mjs` is the one build, here and in the workflows. While Core's build runs, it gives the
+package manifest the fork's name and version, which Core's generators write into the outputs, and exports the fork's
+event types from Core's event barrel, which Core's React wrappers import. Afterwards it puts back the manifest, the
+barrel and the `src/ssr/all.ts` that the build regenerates, also when the build fails.
+
+`--group pcs-combobox` runs one test file of the component tests. Run the other checks from the repository root:
 
 ```sh
-BROWSERS=chromium,webkit npx web-test-runner --config ../../peruncs/scripts/wtr.config.mjs
-```
-
-Run the other checks from the repository root:
-
-```sh
-node --test peruncs/scripts/*.test.mjs
+node peruncs/scripts/check-diff.mjs
 node peruncs/scripts/verify-build.mjs
 node peruncs/scripts/stage-release.mjs --out /tmp/pcs-stage
-node peruncs/scripts/build-pages.mjs --staged /tmp/pcs-stage --out peruncs/pages-site
-node peruncs/scripts/release-artifacts.mjs pack --stage /tmp/pcs-stage --out /tmp/pcs-candidate
-node peruncs/scripts/check-pages.mjs
+node peruncs/scripts/build-pages.mjs --staged /tmp/pcs-stage --out /tmp/pcs-site
+node peruncs/scripts/stage-release.mjs --check --out /tmp/pcs-stage --pages-dir /tmp/pcs-site
+node peruncs/scripts/check-pages.mjs --pages-dir /tmp/pcs-site --dist-dir /tmp/pcs-stage/dist-cdn
+node peruncs/scripts/smoke-cdn.mjs --local-dir /tmp/pcs-stage/dist-cdn
+node peruncs/scripts/check-touch.mjs --dist-dir /tmp/pcs-stage/dist-cdn
 ```
 
-## By hand before a release
+`check-diff.mjs` reads commits, so it sees committed work only. The output folders of `stage-release.mjs` and
+`build-pages.mjs` are emptied before each run; both refuse a folder that holds files they did not write.
 
-Open the documentation site in a desktop browser, zoom to 200% and then to 400%, and use each example. `check-pages.mjs`
-tests only narrow windows. Real zoom also changes pixel ratios, rounding and text rendering.
+`check-touch.mjs` opens the elements in phone and desktop windows of Chromium and WebKit, in both themes. It checks
+touch targets, taps, pages that never scroll sideways, size parity with `wa-input`, row states and text contrast.
 
-## Upstream upgrade
+## Checking a published release by hand
 
-Run the whole test suite of Core once for a new `upstreamTag`, with its own settings, from `packages/webawesome`:
+The release workflow already does this. To check again, for example while looking into a report, run the workflow's
+two steps from the release's tag: `cdn-release.mjs wait` waits until jsDelivr lists every file, and `smoke-cdn.mjs`
+loads the elements from the real jsDelivr URLs in a browser.
 
 ```sh
-npm run test
+git switch --detach pcs-v<version> && npm ci --include=dev &&
+  node peruncs/scripts/cdn-release.mjs wait && node peruncs/scripts/smoke-cdn.mjs
+git switch -
 ```
-
-Compare failures with the same run in a clean checkout of that tag. Core `v3.16.0` fails two `wa-format-date` tests with
-server rendering. Later runs of `peruncs-verify.yml` test only the Core parts that the fork builds on.

@@ -1,0 +1,30 @@
+# PerunCS Web Awesome changelog
+
+The changes of each PerunCS Web Awesome release, in the style of
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/). A pull request adds what it changes for the users of the
+elements under `## Unreleased`. The pull request that sets a release's revision renames that section to
+`## <version> - <yyyy-mm-dd>`, and the release workflow publishes it as the release notes. Core's own changes are in
+Core's changelog.
+
+## Unreleased
+
+## 3.16.0-pcs.0 - 2026-12-21
+
+The first release, based on Web Awesome Core v3.16.0. It adds seven elements and changes nothing in Core.
+
+### Added
+
+- `wa-pcs-combobox`: a searchable single or multiple select over native option elements, with custom filtering, free
+  text and option creation.
+- `wa-pcs-data-grid`: a responsive table that shows as cards when it is narrow, with row selection, sort events and a
+  busy lock.
+- `wa-pcs-date-input`: a form field for a date, a date with time or a range of dates, with free typing, a popup
+  calendar and quick ranges.
+- `wa-pcs-date-picker`: an inline calendar for one day or a range of days, with day, month and year views, locale week
+  starts and full keyboard support.
+- `wa-pcs-file-input`: a form field for files with a native picker, a drop target and one validation for type, size and
+  count.
+- `wa-pcs-file-upload`: an upload queue with progress, retry and cancel, a built-in HTTP transport, and hooks for image
+  preparation and custom transports.
+- `wa-pcs-image-cropper`: an image preview with a crop selection that moves and resizes by pointer, touch or keyboard,
+  and optional aspect ratios.

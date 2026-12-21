@@ -1,16 +1,14 @@
-# Orchestration only: permissions, credentials, environments and artifacts. The decisions are in peruncs/scripts.
+# Releases the head of the branch it runs on, `main` or `maintenance/vX.Y`, as the version in its `release.json`:
+#   gh workflow run peruncs-release.yml --ref main
+# Orchestration only: permissions and artifacts. The decisions are in peruncs/scripts. After verification the run tags
+# the commit `pcs-v<version>`, commits the verified `dist-cdn` as the tag `cdn-v<version>` that jsDelivr serves, checks
+# jsDelivr in a browser, publishes the GitHub Release with the changelog's notes, and deploys the site when the release
+# is the newest. Rerun a failed run's jobs from the Actions page: every step accepts the work that an earlier attempt
+# finished.
 name: PerunCS release
 
 on:
-  push:
-    tags:
-      - 'pcs-v*'
   workflow_dispatch:
-    inputs:
-      version:
-        description: Exact release version to resume from saved draft assets
-        required: true
-        type: string
 
 permissions:
   contents: read
@@ -20,236 +18,150 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  verify:
-    name: Full verification
-    if: github.event_name != 'workflow_dispatch'
-    uses: ./.github/workflows/peruncs-verify.yml
-
-  prepare:
-    name: Record or recover the candidate
-    needs: verify
-    if: ${{ !cancelled() && (needs.verify.result == 'success' || github.event_name == 'workflow_dispatch') }}
+  identity:
+    name: Check the branch and the version
     runs-on: ubuntu-latest
-    timeout-minutes: 15
-    permissions:
-      contents: write
-      actions: read
+    timeout-minutes: 5
     env:
-      MODE: ${{ vars.PCS_NPM_MODE || 'bootstrap' }}
       GH_TOKEN: ${{ github.token }}
     outputs:
       version: ${{ steps.identity.outputs.version }}
       tag: ${{ steps.identity.outputs.tag }}
+      cdnTag: ${{ steps.identity.outputs.cdnTag }}
       commit: ${{ steps.identity.outputs.commit }}
-      mode: ${{ env.MODE }}
-      registryState: ${{ steps.registry.outputs.state }}
     steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26.x
+      - name: Resolve the release of this commit
+        id: identity
+        run: node peruncs/scripts/release-identity.mjs
+
+  verify:
+    name: Full verification
+    needs: identity
+    uses: ./.github/workflows/peruncs-verify.yml
+
+  publish:
+    name: Tag, publish the CDN files and the release
+    needs: [identity, verify]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: write
+    outputs:
+      newest: ${{ steps.latest.outputs.newest }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.identity.outputs.version }}
+      TAG: ${{ needs.identity.outputs.tag }}
+      CDN_TAG: ${{ needs.identity.outputs.cdnTag }}
+      COMMIT: ${{ needs.identity.outputs.commit }}
+    steps:
+      # The whole history with the tags, so that a rerun finds the tags of an earlier attempt.
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: 26.x
-          registry-url: https://registry.npmjs.org
-      - name: Resolve the release from its tag
-        id: identity
-        env:
-          RESUME_VERSION: ${{ inputs.version }}
-        run: node peruncs/scripts/release-identity.mjs --version "$RESUME_VERSION" --config-out "$RUNNER_TEMP/assets/release.json"
-
-      # A pushed tag: record the candidate that verification packed and tested.
-      - name: Check that the version is free
-        if: github.event_name == 'push'
-        run: node peruncs/scripts/registry-state.mjs available --version "${{ steps.identity.outputs.version }}"
+          cache: npm
       - name: Download the verified candidate
-        if: github.event_name == 'push'
         uses: actions/download-artifact@v4
         with:
           name: verified-candidate
           path: ${{ runner.temp }}/candidate
       - name: Download the verified Pages preview
-        if: github.event_name == 'push'
         uses: actions/download-artifact@v4
         with:
           name: pages-preview
           path: ${{ runner.temp }}/pages-site
-      - name: Save the candidate, Pages archive and evidence as a draft release
-        if: github.event_name == 'push'
+      - name: Collect the release assets
         env:
-          TAG: ${{ steps.identity.outputs.tag }}
-          VERSION: ${{ steps.identity.outputs.version }}
-          COMMIT: ${{ steps.identity.outputs.commit }}
           CANDIDATE_SHA256: ${{ needs.verify.outputs.candidateSha256 }}
         run: |
           set -euo pipefail
           node peruncs/scripts/release-artifacts.mjs collect --candidate "$RUNNER_TEMP/candidate/candidate.tgz" \
             --sha256 "$CANDIDATE_SHA256" --pages "$RUNNER_TEMP/pages-site" --out "$RUNNER_TEMP/assets"
-          node peruncs/scripts/release-evidence.mjs create --dir "$RUNNER_TEMP/assets" --config "$RUNNER_TEMP/assets/release.json" \
-            --commit "$COMMIT" --mode "$MODE"
-          # `create` fails when the release exists, so saved assets are never replaced.
-          gh release create "$TAG" --draft --title "@peruncs/webawesome $VERSION" \
-            --notes "Release candidate for @peruncs/webawesome $VERSION."
-          if ! gh release upload "$TAG" "$RUNNER_TEMP/assets/candidate.tgz" "$RUNNER_TEMP/assets/pages.tar.gz" "$RUNNER_TEMP/assets/evidence.json"; then
-            gh release delete "$TAG" --yes
+          mv "$RUNNER_TEMP/assets/candidate.tgz" "$RUNNER_TEMP/assets/peruncs-webawesome-$VERSION.tgz"
+          tar -C "$RUNNER_TEMP" -xzf "$RUNNER_TEMP/candidate/candidate.tgz"
+      - name: Tag the released commit
+        run: |
+          set -euo pipefail
+          # A rerun finds the tag of its first attempt; a tag on another commit stops the run.
+          TAGGED="$(git rev-parse -q --verify "refs/tags/$TAG^{commit}" || true)"
+          if [ -z "$TAGGED" ]; then
+            git tag "$TAG" "$COMMIT"
+            git push origin "refs/tags/$TAG"
+          elif [ "$TAGGED" != "$COMMIT" ]; then
+            echo "$TAG is on $TAGGED, not $COMMIT" >&2
             exit 1
           fi
-
-      # A manual run: continue with the saved assets of that tag.
-      - name: Download and check the saved draft assets
-        if: github.event_name == 'workflow_dispatch'
-        env:
-          TAG: ${{ steps.identity.outputs.tag }}
-          COMMIT: ${{ steps.identity.outputs.commit }}
+      - name: Commit and push the CDN tag
         run: |
           set -euo pipefail
-          gh release download "$TAG" --dir "$RUNNER_TEMP/assets" --pattern candidate.tgz --pattern pages.tar.gz --pattern evidence.json
-          node peruncs/scripts/release-evidence.mjs verify --dir "$RUNNER_TEMP/assets" --config "$RUNNER_TEMP/assets/release.json" \
-            --commit "$COMMIT" --mode "$MODE"
-
-      - name: Look up the candidate on npm
-        id: registry
-        run: >-
-          node peruncs/scripts/registry-state.mjs candidate --version "${{ steps.identity.outputs.version }}"
-          --evidence "$RUNNER_TEMP/assets/evidence.json"
-      - name: Hand the assets to the next jobs
-        uses: actions/upload-artifact@v4
-        with:
-          name: release-assets
-          path: ${{ runner.temp }}/assets
-          if-no-files-found: error
-      - name: Explain the bootstrap stop
-        if: github.event_name == 'push' && env.MODE == 'bootstrap'
-        run: echo "Draft created. A maintainer checks the integrity, publishes with 2FA and resumes this workflow."
-
-  publish-oidc:
-    name: Publish candidate with OIDC
-    needs: prepare
-    # A skipped `verify` in a manual run would otherwise skip this job too.
-    if: ${{ !cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.mode == 'oidc' && needs.prepare.outputs.registryState == 'missing' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    permissions:
-      contents: read
-      actions: read
-      id-token: write
-    environment: release
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 26.x
-          registry-url: https://registry.npmjs.org
-      - name: Check release toolchain versions
-        run: node peruncs/scripts/check-toolchain.mjs
-      - name: Download release assets
-        uses: actions/download-artifact@v4
-        with:
-          name: release-assets
-          path: ${{ runner.temp }}/assets
-      - name: Check and publish the candidate
-        run: |
-          set -euo pipefail
-          node peruncs/scripts/release-evidence.mjs verify --dir "$RUNNER_TEMP/assets" \
-            --config "$RUNNER_TEMP/assets/release.json" --commit "${{ needs.prepare.outputs.commit }}" --mode oidc
-          npm publish "$RUNNER_TEMP/assets/candidate.tgz" --access public --tag candidate
-
-  verify-registry:
-    name: Wait for npm and jsDelivr, then smoke-test the CDN
-    needs: [prepare, publish-oidc]
-    # In bootstrap mode a pushed tag stops after the draft; the manual run waits for the maintainer's publication.
-    if: >-
-      !cancelled() && needs.prepare.result == 'success' &&
-      (needs.prepare.outputs.registryState == 'published' ||
-       needs.publish-oidc.result == 'success' ||
-       (needs.prepare.outputs.mode == 'bootstrap' && github.event_name == 'workflow_dispatch'))
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    permissions:
-      contents: read
-      actions: read
-    env:
-      VERSION: ${{ needs.prepare.outputs.version }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 26.x
-          registry-url: https://registry.npmjs.org
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          node peruncs/scripts/cdn-release.mjs commit --package "$RUNNER_TEMP/package" --source "$COMMIT"
+          git push origin "refs/tags/$CDN_TAG"
       - name: Install locked dependencies
         run: npm ci --include=dev
       - name: Install Playwright Chromium
         run: npx playwright install --with-deps chromium
-      - name: Download release assets
-        uses: actions/download-artifact@v4
-        with:
-          name: release-assets
-          path: ${{ runner.temp }}/assets
-      - name: Wait for npm and jsDelivr
-        run: >-
-          node peruncs/scripts/registry-state.mjs wait --version "$VERSION"
-          --evidence "$RUNNER_TEMP/assets/evidence.json" --config "$RUNNER_TEMP/assets/release.json"
-      - name: Smoke-test the CDN
-        run: node peruncs/scripts/smoke-cdn.mjs --config "$RUNNER_TEMP/assets/release.json"
-
-  promote:
-    name: Promote latest dist-tag
-    needs: [prepare, verify-registry]
-    if: ${{ !cancelled() && needs.verify-registry.result == 'success' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    permissions:
-      contents: read
-      actions: read
-      id-token: write
-    environment: release
-    outputs:
-      isLatest: ${{ steps.promote.outputs.isLatest }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 26.x
-          registry-url: https://registry.npmjs.org
-      - name: Check release toolchain versions
-        run: node peruncs/scripts/check-toolchain.mjs
-      - name: Download release assets
-        uses: actions/download-artifact@v4
-        with:
-          name: release-assets
-          path: ${{ runner.temp }}/assets
-      - name: Apply the promotion policy
-        id: promote
-        run: >-
-          node peruncs/scripts/promotion-policy.mjs promote --version "${{ needs.prepare.outputs.version }}"
-          --evidence "$RUNNER_TEMP/assets/evidence.json"
-
-  release:
-    name: Publish GitHub Release
-    needs: [prepare, promote]
-    if: ${{ !cancelled() && needs.promote.result == 'success' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    permissions:
-      contents: write
-    steps:
-      - name: Publish the draft release
-        env:
-          TAG: ${{ needs.prepare.outputs.tag }}
-          VERSION: ${{ needs.prepare.outputs.version }}
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
+      - name: Wait for jsDelivr, then smoke-test the CDN
         run: |
-          gh release edit "$TAG" --draft=false --title "@peruncs/webawesome $VERSION" \
-            --notes "Release @peruncs/webawesome $VERSION. Compare: https://github.com/peruncs/webawesome/compare/v${VERSION%-pcs.*}...$TAG. See evidence.json for digests and npmIntegrity."
+          set -euo pipefail
+          node peruncs/scripts/cdn-release.mjs wait
+          node peruncs/scripts/smoke-cdn.mjs
+      - name: Check whether a newer release is published
+        # Asked now, not before verification: a rerun of an older release must not become the latest.
+        id: latest
+        run: node peruncs/scripts/release-identity.mjs --newest "$VERSION"
+      - name: Publish the GitHub Release
+        env:
+          NEWEST: ${{ steps.latest.outputs.newest }}
+        run: |
+          set -euo pipefail
+          ASSETS=("$RUNNER_TEMP/assets/peruncs-webawesome-$VERSION.tgz" "$RUNNER_TEMP/assets/pages.tar.gz")
+          if DRAFT="$(gh release view "$TAG" --json isDraft --jq .isDraft 2> /dev/null)"; then
+            if [ "$DRAFT" = true ]; then
+              # An interrupted attempt left a draft, which nobody could download: publish this run's files instead.
+              gh release delete "$TAG" --yes
+            else
+              # A published release never changes. A missing file is added from this run's verified files; a file that
+              # holds other contents stops the run.
+              HAVE="$(gh release view "$TAG" --json assets --jq '.assets[].name')"
+              for FILE in "${ASSETS[@]}"; do
+                NAME="$(basename "$FILE")"
+                if grep -qxF "$NAME" <<< "$HAVE"; then
+                  gh release download "$TAG" --dir "$RUNNER_TEMP/published" --pattern "$NAME" --clobber
+                  node peruncs/scripts/release-artifacts.mjs same --expected "$FILE" --actual "$RUNNER_TEMP/published/$NAME"
+                else
+                  gh release upload "$TAG" "$FILE"
+                fi
+              done
+              echo "Release $TAG is published with the verified files"
+              exit 0
+            fi
+          fi
+          {
+            node peruncs/scripts/changelog.mjs --notes "$VERSION"
+            echo
+            echo "CDN root: https://cdn.jsdelivr.net/gh/${GITHUB_REPOSITORY}@${CDN_TAG}/dist-cdn"
+          } > "$RUNNER_TEMP/notes.md"
+          # An older Core's maintenance release never becomes the latest release.
+          gh release create "$TAG" "${ASSETS[@]}" --verify-tag --title "@peruncs/webawesome $VERSION" \
+            --notes-file "$RUNNER_TEMP/notes.md" --latest="$NEWEST"
 
   pages:
     name: Deploy Pages site
-    needs: [prepare, promote, release]
-    if: ${{ !cancelled() && needs.release.result == 'success' && needs.promote.outputs.isLatest == 'true' }}
+    needs: [identity, publish]
+    if: needs.publish.outputs.newest == 'true'
     permissions:
       contents: read
       pages: write
       id-token: write
     uses: ./.github/workflows/peruncs-pages.yml
     with:
-      version: ${{ needs.prepare.outputs.version }}
+      version: ${{ needs.identity.outputs.version }}

@@ -1,14 +1,18 @@
 // Stages an external @peruncs/webawesome release directory and validates it with --check.
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
+import { insertChangelog } from './changelog.mjs';
+import { freshOutputDir } from './cli.mjs';
 import {
   canonicalComponentUrl,
+  cdnRootOf,
   compareStrings,
   defaultRepoRoot,
   deriveVersion,
+  forkPackageIdentity,
   loadReleaseConfig,
   PACKAGE_NAME,
   PAGES_BASE_URL,
@@ -149,20 +153,10 @@ export function rewriteMetadata(dir, { config, version }) {
 }
 
 function buildStagedPackageJson(source, config, version) {
-  const pkg = { ...source };
+  const pkg = forkPackageIdentity(source, version);
   delete pkg.scripts;
   delete pkg.devDependencies;
   delete pkg['lint-staged'];
-  pkg.name = PACKAGE_NAME;
-  pkg.version = version;
-  pkg.description = 'PerunCS Web Awesome: Web Awesome Core with wa-pcs-* components.';
-  pkg.homepage = `${PAGES_BASE_URL}/`;
-  pkg.author = 'PerunCS (fork of Web Awesome by Fonticons, Inc.)';
-  pkg.license = 'MIT';
-  pkg.repository = { type: 'git', url: 'git+https://github.com/peruncs/webawesome.git' };
-  pkg.bugs = { url: `${REPO_URL}/issues` };
-  pkg.publishConfig = { access: 'public' };
-  pkg.jsdelivr = './dist-cdn/webawesome.loader.js';
   pkg.files = [
     'README.md',
     'LICENSE.md',
@@ -224,11 +218,11 @@ export async function stageRelease(options = {}) {
   const pkgDir = path.join(repoRoot, 'packages/webawesome');
 
   for (const rel of ['dist/webawesome.js', 'dist-cdn/webawesome.js', 'dist/custom-elements.json', 'dist/llms.txt']) {
-    if (!existsSync(path.join(pkgDir, rel))) throw new Error(`Missing build output ${rel}; run npm run build first`);
+    if (!existsSync(path.join(pkgDir, rel)))
+      throw new Error(`Missing build output ${rel}; run node peruncs/scripts/build.mjs first`);
   }
 
-  rmSync(outDir, { recursive: true, force: true });
-  mkdirSync(outDir, { recursive: true });
+  freshOutputDir(outDir, isStagedPackage);
   cpSync(path.join(pkgDir, 'dist'), path.join(outDir, 'dist'), { recursive: true });
   cpSync(path.join(pkgDir, 'dist-cdn'), path.join(outDir, 'dist-cdn'), { recursive: true });
 
@@ -237,7 +231,10 @@ export async function stageRelease(options = {}) {
   writeFileSync(
     path.join(outDir, 'README.md'),
     rewritePcsDocsUrls(
-      renderReleaseText(readFileSync(path.join(repoRoot, 'peruncs/README.md'), 'utf8'), config),
+      insertChangelog(
+        renderReleaseText(readFileSync(path.join(repoRoot, 'peruncs/README.md'), 'utf8'), config),
+        repoRoot,
+      ),
       config,
     ),
   );
@@ -448,7 +445,7 @@ function checkSelectionGuide(file, cem, errors) {
 }
 
 export function checkExamplesResolve(text, { label, version, cdnDir, errors }) {
-  const re = /https:\/\/cdn\.jsdelivr\.net\/npm\/@peruncs\/webawesome@([^/\s"'`)]+)\/dist-cdn\/([^\s"'`)<>\]]+)/g;
+  const re = /https:\/\/cdn\.jsdelivr\.net\/gh\/peruncs\/webawesome@cdn-v([^/\s"'`)]+)\/dist-cdn\/([^\s"'`)<>\]]+)/g;
   let match;
   while ((match = re.exec(text))) {
     const [, foundVersion, rawRel] = match;
@@ -724,7 +721,7 @@ export async function checkStagedRelease(options = {}) {
       if (/\{\{/.test(llms)) errors.push(`${tree}/llms.txt has unresolved placeholders`);
       if (llms.includes('ka-f.webawesome.com')) errors.push(`${tree}/llms.txt still points to the upstream CDN host`);
       if (llms.includes('dist-cdn/dist-cdn')) errors.push(`${tree}/llms.txt has duplicate dist-cdn`);
-      if (!llms.includes(`https://cdn.jsdelivr.net/npm/${PACKAGE_NAME}@${version}/dist-cdn/`)) {
+      if (!llms.includes(`${cdnRootOf(config)}/`)) {
         errors.push(`${tree}/llms.txt does not contain the fork CDN URL`);
       }
       for (const tag of tags) if (!llms.includes(tag)) errors.push(`${tree}/llms.txt does not mention ${tag}`);
@@ -793,6 +790,11 @@ export async function checkStagedRelease(options = {}) {
   return { ok: errors.length === 0, errors, warnings, version };
 }
 
+/** A folder that this script staged before: its package manifest names the fork. */
+function isStagedPackage(dir) {
+  return readJsonFile(path.join(dir, 'package.json'))?.name === PACKAGE_NAME;
+}
+
 function parseArgs(argv) {
   const args = {
     repoRoot: defaultRepoRoot(),
@@ -802,12 +804,16 @@ function parseArgs(argv) {
     allowEmptyComponents: false,
     json: false,
   };
+  const folder = (flag, value) => {
+    if (!value || value.startsWith('--')) throw new Error(`${flag} needs a folder`);
+    return path.resolve(value);
+  };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
-    if (arg === '--repo-root') args.repoRoot = path.resolve(argv[++i] ?? '');
-    else if (arg === '--out' || arg === '--dir') args.outDir = path.resolve(argv[++i] ?? '');
+    if (arg === '--repo-root') args.repoRoot = folder(arg, argv[++i]);
+    else if (arg === '--out' || arg === '--dir') args.outDir = folder(arg, argv[++i]);
     else if (arg === '--check') args.check = true;
-    else if (arg === '--pages-dir') args.pagesDir = path.resolve(argv[++i] ?? '');
+    else if (arg === '--pages-dir') args.pagesDir = folder(arg, argv[++i]);
     else if (arg === '--allow-empty-components') args.allowEmptyComponents = true;
     else if (arg === '--json') args.json = true;
     else if (arg === '--help' || arg === '-h') args.help = true;

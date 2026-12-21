@@ -9,7 +9,7 @@ PerunCS Web Awesome is a public fork of [Web Awesome Core](https://github.com/sh
 PerunCS elements (`wa-pcs-*`) to the Core distribution. Core components keep their upstream API and documentation.
 This site documents only the additions.
 
-- **Package:** `@peruncs/webawesome` (public npm, MIT for PerunCS additions)
+- **Package:** `@peruncs/webawesome`, released on GitHub and served by jsDelivr (MIT for PerunCS additions)
 - **Version shown in examples:** `{{version}}`
 - **Upstream base:** `{{upstreamTag}}` (`{{upstreamSha}}`), PerunCS revision `{{revision}}`
 - **Repository:** <https://github.com/peruncs/webawesome>
@@ -17,19 +17,8 @@ This site documents only the additions.
 
 ## Installation
 
-Pin an exact version. Under SemVer prerelease rules, a range such as `^{{version}}` does not include the
-prereleases of later upstream patches, so use `--save-exact`:
-
-```sh
-npm install --save-exact @peruncs/webawesome@{{version}}
-```
-
-```js
-import '@peruncs/webawesome/dist/styles/webawesome.css';
-import '@peruncs/webawesome/dist/components/pcs-combobox/pcs-combobox.js';
-```
-
-For the autoloader, load one distribution per document:
+Load one distribution per document, the way Core recommends. The autoloader defines each element, Core or `wa-pcs-*`,
+when it first appears in the page, also in markup that arrives later:
 
 ```html
 <link rel="stylesheet" href="{{cdnRoot}}/styles/themes/default.css" />
@@ -37,10 +26,19 @@ For the autoloader, load one distribution per document:
 <script type="module" src="{{cdnRoot}}/webawesome.loader.js"></script>
 ```
 
-Always pin the exact version and the explicit loader filename. Bare jsDelivr URLs
-(`https://cdn.jsdelivr.net/npm/@peruncs/webawesome/...` without `@<version>`) never resolve prerelease versions.
-The `dist-cdn/` files are bundled for browsers; `dist/` files are unbundled ESM for bundlers. Do not load two Web
-Awesome distributions on one page.
+jsDelivr serves these files from the `cdn-v{{version}}` tag of the repository. Its commit holds only the built
+`dist-cdn/`, in the same layout as Core's. Always name the tag and the loader file.
+
+With a bundler, install the archive of the GitHub release. The `dist/` files are unbundled ESM:
+
+```sh
+npm install --save-exact https://github.com/peruncs/webawesome/releases/download/pcs-v{{version}}/peruncs-webawesome-{{version}}.tgz
+```
+
+```js
+import '@peruncs/webawesome/dist/styles/webawesome.css';
+import '@peruncs/webawesome/dist/components/pcs-combobox/pcs-combobox.js';
+```
 
 ## Additions
 
@@ -117,10 +115,4 @@ third-party notices are preserved in the published package (`LICENSE.md`, `NOTIC
 
 ## Changelog
 
-### 3.16.0-pcs.1
-
-- First PerunCS release on Web Awesome Core `v3.16.0`.
-- Added `wa-pcs-combobox`, `wa-pcs-date-picker`, `wa-pcs-date-input`, `wa-pcs-file-input`, `wa-pcs-file-upload`,
-  `wa-pcs-image-cropper` and `wa-pcs-data-grid`.
-- Added translations with `registerPcsTranslation()`, the `labels` attribute and a Bulgarian translation.
-- Added `createImagePrepare()` for images in the upload queue, and typed events.
+<!-- changelog -->

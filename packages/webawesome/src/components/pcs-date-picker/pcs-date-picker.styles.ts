@@ -230,7 +230,13 @@ export default css`
 
   @media (pointer: coarse) {
     :host {
-      --pcs-cell: min(3em, 3.5rem);
+      /* Touch-sized cells, shrunk only where seven columns would not fit the window. */
+      --pcs-cell: min(3em, 3.5rem, calc((100vw - 4rem) / 7));
+    }
+
+    .nav {
+      inline-size: max(var(--pcs-cell), 2.75rem);
+      block-size: max(var(--pcs-cell), 2.75rem);
     }
   }
 

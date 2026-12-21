@@ -6,13 +6,14 @@ import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { writeOutputs } from './cli.mjs';
 
-export const CONFIG_KEYS = ['upstreamTag', 'upstreamSha', 'revision', 'components', 'allowedUpstreamChanges'];
+export const CONFIG_KEYS = ['upstreamTag', 'upstreamSha', 'revision', 'components'];
 export const CONFIG_RELATIVE_PATH = 'peruncs/release.json';
-export const ALLOWED_UPSTREAM_PATH = 'packages/webawesome/src/events/events.ts';
-export const BRIDGE_LINE = "export type * from './pcs-events.js';";
+/** Web Awesome Core, whose release tags the fork merges. */
+export const UPSTREAM_URL = 'https://github.com/shoelace-style/webawesome.git';
 export const PAGES_BASE_URL = 'https://peruncs.github.io/webawesome';
 export const PACKAGE_NAME = '@peruncs/webawesome';
-export const REPO_URL = 'https://github.com/peruncs/webawesome';
+export const GITHUB_REPO = 'peruncs/webawesome';
+export const REPO_URL = `https://github.com/${GITHUB_REPO}`;
 export const FORK_WORKFLOWS = [
   '.github/workflows/peruncs-verify.yml',
   '.github/workflows/peruncs-release.yml',
@@ -64,7 +65,7 @@ function isPlainObject(value) {
 export function deriveVersion(config) {
   const match = /^v(\d+\.\d+\.\d+)$/.exec(String(config?.upstreamTag ?? ''));
 
-  if (!match || !Number.isInteger(config?.revision) || config.revision < 1) {
+  if (!match || !Number.isInteger(config?.revision) || config.revision < 0) {
     throw new Error('Cannot derive a version from an invalid release config');
   }
 
@@ -73,6 +74,42 @@ export function deriveVersion(config) {
 
 export function deriveTag(config) {
   return `pcs-v${deriveVersion(config)}`;
+}
+
+const RELEASE_VERSION = /^(\d+)\.(\d+)\.(\d+)-pcs\.(\d+)$/;
+
+/** Compares two release versions: negative, zero or positive. Throws when either is not a release version. */
+export function compareReleaseVersions(a, b) {
+  const [left, right] = [a, b].map(version => {
+    const match = RELEASE_VERSION.exec(version);
+
+    if (!match) {
+      throw new Error(`${JSON.stringify(version)} is not a release version`);
+    }
+
+    return match.slice(1).map(Number);
+  });
+  const index = left.findIndex((part, position) => part !== right[position]);
+
+  return index === -1 ? 0 : left[index] - right[index];
+}
+
+/** Whether `version` is the newest of the release tags (`pcs-v<version>`); other tags are ignored. */
+export function isNewestRelease(version, tags) {
+  return tags
+    .map(tag => /^pcs-v(.+)$/.exec(tag)?.[1])
+    .filter(other => other && RELEASE_VERSION.test(other))
+    .every(other => compareReleaseVersions(version, other) >= 0);
+}
+
+/** The tag whose commit holds only the built `dist-cdn`, which jsDelivr serves from GitHub. */
+export function deriveCdnTag(config) {
+  return `cdn-v${deriveVersion(config)}`;
+}
+
+/** The CDN root of a release: the same layout as Core's `dist-cdn`, so the autoloader resolves every tag from it. */
+export function cdnRootOf(config) {
+  return `https://cdn.jsdelivr.net/gh/${GITHUB_REPO}@${deriveCdnTag(config)}/dist-cdn`;
 }
 
 export function upstreamVersion(config) {
@@ -95,6 +132,23 @@ export function canonicalComponentUrl(tagOrSlug) {
 }
 
 /** Route map for the additions-only Pages site, rooted at https://peruncs.github.io/webawesome/. */
+/** Core's package manifest with the fork's identity: the name and version that the build and the package carry. */
+export function forkPackageIdentity(source, version) {
+  return {
+    ...source,
+    name: PACKAGE_NAME,
+    version,
+    description: 'PerunCS Web Awesome: Web Awesome Core with wa-pcs-* components.',
+    homepage: `${PAGES_BASE_URL}/`,
+    author: 'PerunCS (fork of Web Awesome by Fonticons, Inc.)',
+    license: 'MIT',
+    repository: { type: 'git', url: 'git+https://github.com/peruncs/webawesome.git' },
+    bugs: { url: `${REPO_URL}/issues` },
+    publishConfig: { access: 'public' },
+    jsdelivr: './dist-cdn/webawesome.loader.js',
+  };
+}
+
 export function pagesRoutes(config) {
   const routes = [
     {
@@ -158,7 +212,6 @@ export function validateReleaseConfig(config, options = {}) {
     allowEmptyComponents = false,
     checkGit = true,
     checkComponentsDirs = true,
-    checkAllowedUpstream = true,
   } = options;
   const errors = [];
   const warnings = [];
@@ -187,8 +240,8 @@ export function validateReleaseConfig(config, options = {}) {
     errors.push('upstreamSha must be a 40-character lowercase hex commit SHA');
   }
 
-  if (!Number.isInteger(config.revision) || config.revision < 1) {
-    errors.push('revision must be a positive integer');
+  if (!Number.isInteger(config.revision) || config.revision < 0) {
+    errors.push('revision must be an integer from 0: 0 for the first release on a Core release, then 1, 2 for fixes');
   }
 
   if (!Array.isArray(config.components)) {
@@ -217,64 +270,6 @@ export function validateReleaseConfig(config, options = {}) {
     }
   }
 
-  if (!Array.isArray(config.allowedUpstreamChanges)) {
-    errors.push('allowedUpstreamChanges must be an array');
-  } else {
-    const entries = config.allowedUpstreamChanges;
-    const seen = new Set();
-
-    for (const entry of entries) {
-      if (typeof entry !== 'string' || !entry) {
-        errors.push('allowedUpstreamChanges entries must be non-empty repo-relative paths');
-        continue;
-      }
-
-      if (seen.has(entry)) {
-        errors.push(`allowedUpstreamChanges has duplicate entry: ${entry}`);
-      }
-
-      seen.add(entry);
-
-      if (/[*?[\]{}]/.test(entry)) {
-        errors.push(`allowedUpstreamChanges entry must be an exact path, not a glob: ${entry}`);
-      }
-
-      if (entry.startsWith('/') || entry.includes('\\') || entry.split('/').includes('..')) {
-        errors.push(`allowedUpstreamChanges entry must be a clean repo-relative path: ${entry}`);
-      }
-
-      if (entry !== ALLOWED_UPSTREAM_PATH) {
-        errors.push(`allowedUpstreamChanges only permits ${ALLOWED_UPSTREAM_PATH} (got ${entry})`);
-      }
-    }
-
-    if (checkAllowedUpstream && repoRoot) {
-      const bridgeFile = path.join(repoRoot, ALLOWED_UPSTREAM_PATH);
-
-      if (existsSync(bridgeFile)) {
-        const bridgeText = readFileSync(bridgeFile, 'utf8');
-        const bridgeCount = bridgeText.split('\n').filter(line => line.trim() === BRIDGE_LINE).length;
-        const registered = entries.includes(ALLOWED_UPSTREAM_PATH);
-
-        if (bridgeCount > 1) {
-          errors.push(`${ALLOWED_UPSTREAM_PATH} must contain the type-only bridge exactly once (found ${bridgeCount})`);
-        }
-
-        if (bridgeCount === 1 && !registered) {
-          errors.push(`${ALLOWED_UPSTREAM_PATH} has the type-only bridge but is not listed in allowedUpstreamChanges`);
-        }
-
-        if (registered && bridgeCount !== 1) {
-          errors.push(
-            `allowedUpstreamChanges lists ${ALLOWED_UPSTREAM_PATH} but the exact bridge line is missing (stale entry)`,
-          );
-        }
-      } else if (entries.includes(ALLOWED_UPSTREAM_PATH)) {
-        errors.push(`allowedUpstreamChanges lists ${ALLOWED_UPSTREAM_PATH} but the file does not exist`);
-      }
-    }
-  }
-
   if (checkComponentsDirs && repoRoot && Array.isArray(config.components)) {
     const dirs = listPcsComponentDirs(repoRoot);
     const expected = dirs.map(dir => `wa-${dir}`);
@@ -292,20 +287,7 @@ export function validateReleaseConfig(config, options = {}) {
   }
 
   if (checkGit && repoRoot && gitAllowed(repoRoot)) {
-    if (typeof config.upstreamTag === 'string' && UPSTREAM_TAG_RE.test(config.upstreamTag)) {
-      try {
-        const resolved = git(repoRoot, ['rev-parse', `${config.upstreamTag}^{commit}`]);
-
-        if (resolved !== config.upstreamSha) {
-          errors.push(
-            `upstreamTag ${config.upstreamTag} resolves to ${resolved}, not upstreamSha ${config.upstreamSha}`,
-          );
-        }
-      } catch {
-        errors.push(`upstreamTag ${config.upstreamTag} does not resolve in this repository`);
-      }
-    }
-
+    // Core's tags stay in Core's repository: the verify workflow checks there that upstreamTag is upstreamSha.
     if (typeof config.upstreamSha === 'string' && /^[0-9a-f]{40}$/.test(config.upstreamSha)) {
       try {
         git(repoRoot, ['cat-file', '-e', `${config.upstreamSha}^{commit}`]);

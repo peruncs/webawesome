@@ -7,8 +7,15 @@ import process from 'node:process';
 import { parseArgs } from 'node:util';
 import { PCS_LABEL_DEFAULTS } from '../../packages/webawesome/src/internal/pcs/catalog.ts';
 import { escapeHtml, renderCemReference, undocumentedApi } from './cem-reference.mjs';
-import { runMain } from './cli.mjs';
-import { defaultRepoRoot, loadReleaseConfig, pagesRoutes, validateReleaseConfig } from './release-config.mjs';
+import { insertChangelog } from './changelog.mjs';
+import { freshOutputDir, runMain } from './cli.mjs';
+import {
+  defaultRepoRoot,
+  loadReleaseConfig,
+  PAGES_BASE_URL,
+  pagesRoutes,
+  validateReleaseConfig,
+} from './release-config.mjs';
 import { fillPlaceholders, releaseValues, renderReleaseText } from './release-text.mjs';
 import { checkExamplesResolve, DEFAULT_STAGE_DIR, markupErrors, pagesLinkErrors } from './stage-release.mjs';
 
@@ -123,6 +130,12 @@ function readExamples(dir) {
 }
 
 /** Builds the site in `outDir`. Throws one error that lists everything that is wrong. */
+/** A folder that this script built before: its home page names the fork's site as its own address. */
+function isBuiltSite(dir) {
+  const home = path.join(dir, 'index.html');
+  return existsSync(home) && readFileSync(home, 'utf8').includes(`<link rel="canonical" href="${PAGES_BASE_URL}/"`);
+}
+
 export function buildPages({ stagedDir, outDir, repoRoot = defaultRepoRoot() }) {
   const { ok, errors, config, version } = validateReleaseConfig(loadReleaseConfig(repoRoot).config, { repoRoot });
 
@@ -152,7 +165,10 @@ export function buildPages({ stagedDir, outDir, repoRoot = defaultRepoRoot() }) 
 
   for (const route of routes) {
     try {
-      const markdown = renderReleaseText(readFileSync(path.join(docsDir, route.docFile), 'utf8'), config);
+      const markdown = insertChangelog(
+        renderReleaseText(readFileSync(path.join(docsDir, route.docFile), 'utf8'), config),
+        repoRoot,
+      );
       const { data, body } = parseFrontmatter(markdown);
       const declaration = byTag.get(route.tag);
       const demos = Array.from(body.matchAll(DEMO), match => match[1]);
@@ -208,7 +224,7 @@ export function buildPages({ stagedDir, outDir, repoRoot = defaultRepoRoot() }) 
     if (!documented.has(`components/${file}`)) errors.push(`components/${file} documents no released component`);
   }
 
-  rmSync(outDir, { recursive: true, force: true });
+  freshOutputDir(outDir, isBuiltSite);
   cpSync(path.join(docsDir, 'assets'), path.join(outDir, 'assets'), { recursive: true });
 
   for (const { route, html } of pages) {

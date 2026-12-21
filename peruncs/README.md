@@ -5,24 +5,26 @@ with seven added `wa-pcs-*` custom elements. All Core components keep their upst
 
 ## Installation
 
-Pin the exact version. Under SemVer prerelease rules, a version range does not include later upstream patches.
-
-```sh
-npm install --save-exact @peruncs/webawesome@{{version}}
-```
-
-```js
-import '@peruncs/webawesome/dist/styles/webawesome.css';
-import '@peruncs/webawesome/dist/components/button/button.js';
-import '@peruncs/webawesome/dist/components/pcs-combobox/pcs-combobox.js';
-```
-
-## CDN usage
+Load the CDN build the way Core recommends. The autoloader defines each element, Core or `wa-pcs-*`, when it first
+appears in the page:
 
 ```html
 <link rel="stylesheet" href="{{cdnRoot}}/styles/themes/default.css" />
 <link rel="stylesheet" href="{{cdnRoot}}/styles/webawesome.css" />
 <script type="module" src="{{cdnRoot}}/webawesome.loader.js"></script>
+```
+
+jsDelivr serves the files from the `cdn-v{{version}}` tag of this repository, whose commit holds only `dist-cdn/`.
+
+With a bundler, install the archive of the GitHub release:
+
+```sh
+npm install --save-exact https://github.com/peruncs/webawesome/releases/download/pcs-v{{version}}/peruncs-webawesome-{{version}}.tgz
+```
+
+```js
+import '@peruncs/webawesome/dist/styles/webawesome.css';
+import '@peruncs/webawesome/dist/components/pcs-combobox/pcs-combobox.js';
 ```
 
 ## PerunCS components
@@ -45,7 +47,7 @@ Documentation: <https://peruncs.github.io/webawesome/>
 This fork follows Web Awesome Core `{{upstreamTag}}` and adds no runtime dependencies. It supports the same browsers and
 frameworks as upstream Core. Do not load Web Awesome Pro or another Web Awesome distribution in the same document.
 
-Supported prerelease: `@peruncs/webawesome@{{version}}`.
+Current release: `{{version}}`.
 
 ## Localization
 
@@ -66,8 +68,4 @@ lives at <https://webawesome.com/docs/>.
 
 ## Changelog
 
-### 3.16.0-pcs.1
-
-- First public prerelease based on Web Awesome Core `v3.16.0`.
-- Added the seven `wa-pcs-*` components, their typed events, the `createImagePrepare()` upload adapter and the label
-  translations in English and Bulgarian.
+<!-- changelog -->

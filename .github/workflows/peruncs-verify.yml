@@ -1,14 +1,14 @@
 # Builds the release candidate once, and tests the fork and that candidate. Pull requests, `main` and releases run the
 # same jobs, so a release ships only what this workflow has seen.
 #
-# Of Core's own tests only a few run here. `check-diff.mjs` proves that the Core sources are unchanged, and the `package`
-# job compares the built Core modules with a pristine Core build. The whole Core suite runs by hand for an upstream upgrade.
+# The fork runs only its own tests. `check-diff.mjs` proves that the fork only adds files to the Core release, and the
+# `package` job checks that pages with Core elements only load the same code as a pristine Core build.
 name: PerunCS verify
 
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, "maintenance/v*"]
   workflow_dispatch:
   workflow_call:
     outputs:
@@ -51,10 +51,10 @@ jobs:
           npx cspell "src/{components/pcs-*,internal/pcs}/**/*.ts" "src/{utilities,events}/pcs-*.ts" --no-progress --config="../../cspell.json"
           npm run test:parts
           npm run test:anatomy
-      - name: Set the package identity that the generators read
-        run: node peruncs/scripts/apply-build-identity.mjs
       - name: Build
-        run: npm run build
+        run: node peruncs/scripts/build.mjs
+      - name: Check that the build left the sources as committed
+        run: git diff --exit-code -- packages/webawesome
       - name: Check the build outputs
         run: node peruncs/scripts/verify-build.mjs
       - name: Stage the package
@@ -115,12 +115,6 @@ jobs:
         env:
           BROWSERS: ${{ matrix.browser }}
         run: npx web-test-runner --config ../../peruncs/scripts/wtr.config.mjs
-      - name: Run the tests of the Core parts that the fork builds on
-        if: matrix.browser == 'chromium'
-        working-directory: packages/webawesome
-        env:
-          TESTS: core
-        run: npx web-test-runner --config ../../peruncs/scripts/wtr.config.mjs
 
   package:
     name: Packed candidate in a clean project
@@ -128,7 +122,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
+      # The release checks find the pinned Core commit in the fork's history, so they need the whole history.
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: 26.x
@@ -160,10 +157,11 @@ jobs:
         run: node peruncs/scripts/check-consumer-types.mjs --consumer-dir "$RUNNER_TEMP/consumer"
       - name: Check server rendering and hydration
         run: node peruncs/scripts/check-hydration.mjs --all-browsers --package-dir "$PACKAGE" --fixtures-dir peruncs/fixtures/hydration
-      - name: Check the autoloader, the grid styles and uploads
+      - name: Check the autoloader, the grid styles, touch screens and uploads
         run: |
           node peruncs/scripts/smoke-cdn.mjs --local-dir "$PACKAGE/dist-cdn"
           node peruncs/scripts/check-grid-cascade.mjs --dist-dir "$PACKAGE/dist-cdn" --json
+          node peruncs/scripts/check-touch.mjs --dist-dir "$PACKAGE/dist-cdn"
           node peruncs/scripts/check-public-consumer.mjs --dist-dir "$PACKAGE/dist-cdn" --json
       - uses: actions/download-artifact@v4
         with:

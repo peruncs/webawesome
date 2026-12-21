@@ -19,7 +19,7 @@ markup have no meaning for the grid.
 | Hook                              | Where                       | Meaning                                                                 |
 | --------------------------------- | --------------------------- | ----------------------------------------------------------------------- |
 | `selectable`                      | Host                        | Turns on row selection.                                                 |
-| `data-row-id`                     | Body `<tr>`                 | The row ID in `selectedIds`.                                            |
+| `data-row-id`                     | Body `<tr>`                 | The row ID in `selectedIds`, and how focus finds its row after busy.    |
 | `<wa-checkbox>` in the first cell | Header row and body rows    | Select-all and row checkbox, read only when the grid is `selectable`.   |
 | `aria-sort` and `data-col`        | Header `<th>` with a button | A sortable column and its ID. `aria-sort` shows the current direction.  |
 | `data-row-actions`                | Header and body cells       | The cell with row actions.                                              |
@@ -33,6 +33,15 @@ pager next to the grid, not in it, so forms do not nest. Put each table in its o
 
 Do not put a display utility such as `wa-cluster` on `data-grid-actions` or `data-grid-sort`. Core utilities win over
 the grid styles, so the element would always show. Put the utility on a child.
+
+The grid's styles arrive with its module, which the autoloader loads after the page is shown. Hide those two children
+until then in the page's own stylesheet, the way Core hides other undefined elements:
+
+```css
+wa-pcs-data-grid:not(:defined) > :is([data-grid-actions], [data-grid-sort]) {
+  display: none;
+}
+```
 
 The element writes `role`, `scope`, `aria-label`, `aria-busy`, `inert`, `data-label` and `data-selected` to the table.
 It also adds a select bar when the grid is `selectable`. Attributes that it creates for its own
@@ -50,7 +59,9 @@ use, such as `data-grid-generated`, `data-grid-inert`, `data-label-auto` and `da
   grid cannot see it. Assign `selectedIds` instead, or call `refresh()` after the write.
 - **Form reset:** the grid follows a form reset without emitting an event.
 - **Busy:** the table bodies, the select-all controls and `data-grid-actions` become inert. Focus returns to the same
-  control afterwards when nothing else took it. Sort buttons keep working. Parts that were already inert stay inert.
+  control afterwards when nothing else took it: the same row by `data-row-id`, and the same action by `id`, `name`,
+  `data-action` and `data-value`, or by its label when it has none of them. A control in a row without `data-row-id`
+  does not get focus back. Sort buttons keep working. Parts that were already inert stay inert.
 - **Sort:** a click on the button in a sortable header emits the next sort intent. The host sorts the data and renders
   the new `aria-sort` value.
 - **Patching:** the grid follows replaced rows, replaced tables and changed header text. When new rows have other
