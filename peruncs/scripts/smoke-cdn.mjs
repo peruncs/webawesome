@@ -8,7 +8,7 @@ import { chromium } from 'playwright';
 import { runMain } from './cli.mjs';
 import { loadColdPage, summarize } from './cold-page.mjs';
 import { cdnRootOf, componentSlug, defaultRepoRoot, loadReleaseConfig } from './release-config.mjs';
-import { serveFolder } from './static-server.mjs';
+import { serve } from './static-server.mjs';
 
 const CORE_MARKUP = {
   'wa-input': '<wa-input label="Input"></wa-input>',
@@ -31,7 +31,9 @@ const IMAGE_CODE = /pcs-image-(?:prepare|worker|cropper)|image-(?:geometry|proce
 
 const markupOf = tag => CORE_MARKUP[tag] ?? PCS_MARKUP[tag] ?? `<${tag}></${tag}>`;
 
+// The loader is a script element, as Core documents it: the autoloader finds the CDN folder from that element.
 const pageHtml = (base, tags, { styles = '', lang = 'en' } = {}) => `<!doctype html><html lang="${lang}"><head>${styles}
+  <script type="module" src="${base}/webawesome.loader.js"></script>
   <script type="module">
     import { registerIconLibrary } from '${base}/webawesome.loader.js';
     registerIconLibrary('smoke', { resolver: name =>
@@ -138,7 +140,7 @@ export async function smokeCdn({ baseUrl, components }) {
       inspect: page => page.evaluate(inspectPage),
     });
 
-    for (const [check, passed] of Object.entries(everything.inspected)) {
+    for (const [check, passed] of Object.entries(everything.inspected ?? {})) {
       if (!passed) errors.push(`all components: the ${check} check failed`);
     }
 
@@ -188,10 +190,11 @@ await runMain(import.meta.url, async argv => {
     throw new Error(`${local} is not a dist-cdn folder`);
   }
 
-  const server = local ? await serveFolder(local) : null;
+  // A local build is served below a folder, like jsDelivr's, so a page that finds files from the host's root fails here.
+  const server = local ? await serve({ folders: { '/dist-cdn/': local }, gzip: true, cache: true }) : null;
 
   try {
-    const baseUrl = server?.url ?? cdnRootOf(config);
+    const baseUrl = server ? `${server.url}/dist-cdn` : cdnRootOf(config);
     const { errors, report } = await smokeCdn({ baseUrl, components: config.components });
     console.table(report);
     errors.forEach(error => console.error(error));

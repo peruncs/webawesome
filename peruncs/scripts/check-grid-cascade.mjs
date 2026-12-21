@@ -14,7 +14,7 @@ const FIXTURE_DIR = path.join(REPO_ROOT, 'peruncs/fixtures/grid-cascade');
 const DEFAULT_DIST_DIR = path.join(REPO_ROOT, 'packages/webawesome/dist-cdn');
 /** The stylesheets of each case; every case adds the page's own layers (`app.css`) last. */
 const CASES = {
-  core: ['/dist-cdn/styles/themes/default.css', '/dist-cdn/styles/webawesome.css'],
+  core: ['/dist-cdn/styles/webawesome.css'],
   'theme-and-utilities': ['/dist-cdn/styles/themes/default.css', '/dist-cdn/styles/utilities.css'],
   'app-layers': ['/grid-cascade/app-layers.css'],
   // Core in a layer of the page's own puts the grid's rules above the page's layers and Core's utilities: this case

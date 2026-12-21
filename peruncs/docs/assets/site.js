@@ -12,8 +12,25 @@ schemeSelect.value = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark'
 schemeSelect.addEventListener('change', applyScheme);
 applyScheme();
 
+// Core's themes other than the default apply through a class on <html>, with the palette that each theme imports.
+const THEME_PALETTES = { awesome: 'bright', shoelace: 'shoelace' };
+
+// webawesome.css brings the default theme, so only another theme adds a stylesheet, placed before webawesome.css.
 document.getElementById('theme-select').addEventListener('change', event => {
-  document.getElementById('theme').href = `${cdnRoot}/styles/themes/${event.target.value}.css`;
+  const theme = event.target.value;
+  document.getElementById('theme')?.remove();
+  if (theme !== 'default') {
+    const link = Object.assign(document.createElement('link'), {
+      id: 'theme',
+      rel: 'stylesheet',
+      href: `${cdnRoot}/styles/themes/${theme}.css`,
+    });
+    document.querySelector('link[href$="/styles/webawesome.css"]').before(link);
+  }
+  for (const [name, palette] of Object.entries(THEME_PALETTES)) {
+    document.documentElement.classList.toggle(`wa-theme-${name}`, name === theme);
+    document.documentElement.classList.toggle(`wa-palette-${palette}`, name === theme);
+  }
 });
 
 const localeSelect = document.getElementById('locale-select');

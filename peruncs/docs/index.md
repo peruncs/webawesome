@@ -21,7 +21,6 @@ Load one distribution per document, the way Core recommends. The autoloader defi
 when it first appears in the page, also in markup that arrives later:
 
 ```html
-<link rel="stylesheet" href="{{cdnRoot}}/styles/themes/default.css" />
 <link rel="stylesheet" href="{{cdnRoot}}/styles/webawesome.css" />
 <script type="module" src="{{cdnRoot}}/webawesome.loader.js"></script>
 ```

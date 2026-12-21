@@ -142,11 +142,20 @@ async function checkSwitches(page) {
   await page.selectOption('#scheme-select', 'dark');
   await page.waitForFunction(() => document.documentElement.matches('.wa-dark:not(.wa-light)'));
 
-  for (const theme of ['awesome', 'shoelace', 'default']) {
+  // The theme applies to the page, not only its stylesheet: each theme has its own corner scale.
+  for (const [theme, scale] of [
+    ['awesome', '1.5'],
+    ['shoelace', '0.7'],
+    ['default', '1'],
+  ]) {
     await page.selectOption('#theme-select', theme);
     await page.waitForFunction(
-      name => document.getElementById('theme').sheet?.href.endsWith(`/${name}.css`) === true,
-      theme,
+      ([name, expected]) =>
+        (name === 'default'
+          ? document.getElementById('theme') === null
+          : document.getElementById('theme')?.sheet?.href.endsWith(`/${name}.css`) === true) &&
+        getComputedStyle(document.documentElement).getPropertyValue('--wa-border-radius-scale').trim() === expected,
+      [theme, scale],
     );
   }
 

@@ -89,7 +89,6 @@ them without `layer()` and name Core's layers in your list:
 ```css
 @layer wa-native, wa-base, wa-utilities, wa-color-palette, wa-color-variant,
        wa-theme, wa-theme-dimension, wa-theme-overrides, layout, components, utils, app, theme;
-@import url('.../styles/themes/default.css');
 @import url('.../styles/webawesome.css');
 ```
 
