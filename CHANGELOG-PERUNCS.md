@@ -23,6 +23,9 @@ Based on Web Awesome Core v3.16.0.
 
 The first release, based on Web Awesome Core v3.16.0. It adds seven elements and changes nothing in Core.
 
+Publication stopped after the CDN tag was created, so this revision has no GitHub Release. 3.16.0-pcs.1 supersedes it
+and is the first complete release.
+
 ### Added
 
 - `wa-pcs-combobox`: a searchable single or multiple select over native option elements, with custom filtering, free
