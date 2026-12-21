@@ -82,16 +82,24 @@ export async function loadColdPage(browser, { baseUrl, html, tags = [], inspect 
     });
 
     await page.setContent(html, { waitUntil: 'load' });
-    await page.waitForFunction(
-      names =>
-        names.every(name => {
-          const element = document.querySelector(name);
+    const notReady = names =>
+      names.filter(name => !(document.querySelector(name)?.shadowRoot && customElements.get(name)));
 
-          return element?.shadowRoot && customElements.get(name);
-        }),
-      tags,
-      { timeout: 20_000 },
-    );
+    try {
+      await page.waitForFunction(
+        names =>
+          names.every(name => {
+            const element = document.querySelector(name);
+            return element?.shadowRoot && customElements.get(name);
+          }),
+        tags,
+        { timeout: 20_000 },
+      );
+    } catch (error) {
+      // The errors that the browser reported until now say why, so they are kept, with the elements that did not render.
+      errors.push(`${error.message.split('\n')[0]}; not rendered: ${(await page.evaluate(notReady, tags)).join(', ')}`);
+      return { entries: [], errors, inspected: undefined };
+    }
     await page.evaluate(
       names => Promise.all(names.flatMap(name => [...document.querySelectorAll(name)].map(el => el.updateComplete))),
       tags,

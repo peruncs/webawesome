@@ -151,7 +151,9 @@ async function checkSwitches(page) {
     await page.selectOption('#theme-select', theme);
     await page.waitForFunction(
       ([name, expected]) =>
-        document.getElementById('theme').sheet?.href.endsWith(`/${name}.css`) === true &&
+        (name === 'default'
+          ? document.getElementById('theme') === null
+          : document.getElementById('theme')?.sheet?.href.endsWith(`/${name}.css`) === true) &&
         getComputedStyle(document.documentElement).getPropertyValue('--wa-border-radius-scale').trim() === expected,
       [theme, scale],
     );

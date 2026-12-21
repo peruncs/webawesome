@@ -140,7 +140,7 @@ export async function smokeCdn({ baseUrl, components }) {
       inspect: page => page.evaluate(inspectPage),
     });
 
-    for (const [check, passed] of Object.entries(everything.inspected)) {
+    for (const [check, passed] of Object.entries(everything.inspected ?? {})) {
       if (!passed) errors.push(`all components: the ${check} check failed`);
     }
 
